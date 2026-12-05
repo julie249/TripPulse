@@ -1,11 +1,13 @@
 # frontend
 travel-frontend/node_modules/
+travel-frontend/dist/
 travel-frontend/build/
 travel-frontend/.env
 
 # backend
 travel-backend/node_modules/
 travel-backend/.env
+travel-backend/data/store.json
 
 # general
 .env

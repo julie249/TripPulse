@@ -1,0 +1,16 @@
+{
+  "name": "TripPulse — AI Travel Planner",
+  "short_name": "TripPulse",
+  "description": "Cinematic AI travel planning with interactive maps, live weather, and offline saved trips.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#faf8f5",
+  "theme_color": "#0f766e",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

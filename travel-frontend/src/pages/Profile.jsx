@@ -1,294 +1,332 @@
-import React, { useEffect, useState } from "react";
-import { motion } from "framer-motion";
-import { User, Edit, Save, Plane, Wallet, MapPin, Star } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  Edit2,
+  Save,
+  Plane,
+  Wallet,
+  MapPin,
+  Award,
+  Activity,
+} from "lucide-react";
 import {
   BarChart,
   Bar,
-  PieChart,
-  Pie,
-  Cell,
   XAxis,
   YAxis,
   Tooltip,
   ResponsiveContainer,
 } from "recharts";
+import Card from "../components/ui/Card";
+import Button from "../components/ui/Button";
+import { Input, Select } from "../components/ui/Input";
+import { Avatar } from "../components/ui/Controls";
+import { Badge, Skeleton } from "../components/ui/Feedback";
+import { apiRequest } from "../config/api";
+import { useAuth } from "../context/AuthContext";
+import { useTheme } from "../context/ThemeContext";
+import { useToast } from "../context/ToastContext";
+import { getActivityFeed } from "../utils/analytics";
 
 export default function Profile() {
-  const [user, setUser] = useState(null);
-  const [name, setName] = useState("");
-  const [edit, setEdit] = useState(false);
-  const [tempName, setTempName] = useState("");
+  const { user, token, updateUser } = useAuth();
+  const { theme, setTheme } = useTheme();
+  const toast = useToast();
+  const navigate = useNavigate();
+
+  const [editing, setEditing] = useState(false);
+  const [tempName, setTempName] = useState(user?.name || "Traveler");
+  const [prefs, setPrefs] = useState({
+    currency: user?.preferences?.currency || "INR",
+    units: user?.preferences?.units || "metric",
+    travelStyle: user?.preferences?.travelStyle || "Balanced",
+  });
   const [trips, setTrips] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [savingPrefs, setSavingPrefs] = useState(false);
+  const activityFeed = useMemo(() => getActivityFeed().slice(0, 6), []);
 
   useEffect(() => {
-    const storedUser = JSON.parse(localStorage.getItem("user"));
-    const storedName = localStorage.getItem("username") || "Traveler";
-    const token = localStorage.getItem("token");
-
-    if (storedUser) {
-      setUser(storedUser);
-      setName(storedUser.name || storedName);
-      setTempName(storedUser.name || storedName);
-    } else {
-      setName(storedName);
-      setTempName(storedName);
-    }
-
-    const fetchTrips = async () => {
-      try {
-        const res = await fetch("https://trippulse-11nu.onrender.com/get-trips", {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
-
-        const data = await res.json();
-
-        if (res.ok) {
-          setTrips(data);
-        }
-      } catch (err) {
-        console.log(err);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    if (token) {
-      fetchTrips();
-    } else {
-      setLoading(false);
-    }
+    document.title = "Profile & Preferences — TripPulse";
   }, []);
 
-  const handleSave = () => {
-    localStorage.setItem("username", tempName);
-
-    if (user) {
-      const updatedUser = { ...user, name: tempName };
-      localStorage.setItem("user", JSON.stringify(updatedUser));
-      setUser(updatedUser);
+  useEffect(() => {
+    if (!token) {
+      setLoading(false);
+      return;
     }
+    let active = true;
+    Promise.all([
+      apiRequest("/get-trips", { token, timeoutMs: 25000 }).catch(() => []),
+      apiRequest("/profile", { token, timeoutMs: 25000 }).catch(() => null),
+    ])
+      .then(([tripsData, profileRes]) => {
+        if (!active) return;
+        if (Array.isArray(tripsData)) setTrips(tripsData);
+        if (profileRes?.data) {
+          setTempName(profileRes.data.name || user?.name || "Traveler");
+          if (profileRes.data.preferences) {
+            setPrefs(profileRes.data.preferences);
+          }
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, user?.name]);
 
-    setName(tempName);
-    setEdit(false);
+  const handleSaveProfile = async (nextName, nextPrefs) => {
+    setSavingPrefs(true);
+    try {
+      const res = await apiRequest("/profile", {
+        method: "PUT",
+        token,
+        body: { name: nextName, preferences: nextPrefs },
+      });
+      if (res?.data) {
+        updateUser(res.data);
+      } else if (user) {
+        updateUser({ ...user, name: nextName, preferences: nextPrefs });
+      }
+      setEditing(false);
+      toast.success("Profile & preferences saved!");
+    } catch (err) {
+      toast.error(err.message || "Could not save preferences.");
+    } finally {
+      setSavingPrefs(false);
+    }
   };
 
-  const totalTrips = trips.length;
-
-  const totalBudget = trips.reduce((sum, trip) => {
-    return sum + (Number(trip.budget) || 0);
-  }, 0);
-
-  const recentTrip = trips[0];
-
-  const destinationCount = trips.reduce((acc, trip) => {
-    if (trip.destination) {
-      acc[trip.destination] = (acc[trip.destination] || 0) + 1;
-    }
-    return acc;
-  }, {});
-
-  const favoriteDestination =
-    Object.keys(destinationCount).length > 0
-      ? Object.entries(destinationCount).sort((a, b) => b[1] - a[1])[0][0]
-      : "No trips yet";
-
-  const destinationChartData = Object.entries(destinationCount).map(
-    ([destination, count]) => ({
-      destination,
-      trips: count,
-    })
+  const totalBudget = useMemo(
+    () => trips.reduce((sum, t) => sum + (Number(t.budget) || 0), 0),
+    [trips]
   );
 
-  const budgetChartData = trips.slice(0, 5).map((trip) => ({
-    destination: trip.destination,
-    budget: Number(trip.budget) || 0,
-  }));
+  const destinationChartData = useMemo(() => {
+    const counts = trips.reduce((acc, t) => {
+      if (t.destination) acc[t.destination] = (acc[t.destination] || 0) + 1;
+      return acc;
+    }, {});
+    return Object.entries(counts).map(([destination, count]) => ({
+      destination,
+      count,
+    }));
+  }, [trips]);
 
-  const pieData = [
-    { name: "Trips", value: totalTrips || 1 },
-    { name: "Budget", value: totalBudget || 1 },
+  const favoriteDestination =
+    destinationChartData.length > 0
+      ? [...destinationChartData].sort((a, b) => b.count - a.count)[0].destination
+      : "None yet";
+
+  const badges = [
+    { label: "First Explorer", unlocked: true },
+    { label: "Trip Collector (3+)", unlocked: trips.length >= 3 },
+    { label: "Globe Trotter (5+)", unlocked: trips.length >= 5 },
   ];
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-indigo-950 via-purple-950 to-pink-900 text-white px-6 py-10">
-      <div className="max-w-7xl mx-auto">
-        <motion.div
-          initial={{ opacity: 0, y: 35 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="bg-white/10 backdrop-blur-xl p-8 rounded-3xl shadow-2xl mb-8"
-        >
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-6">
-            <div className="flex items-center gap-5">
-              <div className="bg-white/20 p-5 rounded-full">
-                <User size={42} />
-              </div>
-
+    <div className="min-h-[calc(100vh-4rem)] bg-[var(--bg-canvas)] text-[var(--text-primary)] py-10 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-5xl mx-auto space-y-6">
+        <Card>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-center gap-4">
+              <Avatar name={user?.name || "Traveler"} size="lg" />
               <div>
-                {!edit ? (
-                  <h1 className="text-3xl font-bold">👋 Hello, {name}</h1>
+                {editing ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!tempName.trim()) return;
+                      handleSaveProfile(tempName.trim(), prefs);
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <Input
+                      value={tempName}
+                      onChange={(e) => setTempName(e.target.value)}
+                      aria-label="Edit display name"
+                    />
+                    <Button type="submit" size="sm" loading={savingPrefs}>
+                      <Save className="w-4 h-4" />
+                      Save
+                    </Button>
+                  </form>
                 ) : (
-                  <input
-                    value={tempName}
-                    onChange={(e) => setTempName(e.target.value)}
-                    className="p-3 rounded-xl text-black outline-none"
-                  />
+                  <div className="flex items-center gap-2">
+                    <h1 className="font-display text-2xl font-extrabold">
+                      {user?.name || "Traveler"}
+                    </h1>
+                    <button
+                      type="button"
+                      onClick={() => setEditing(true)}
+                      aria-label="Edit name"
+                      className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--color-primary)] cursor-pointer"
+                    >
+                      <Edit2 className="w-4 h-4" />
+                    </button>
+                  </div>
                 )}
-
-                <p className="text-gray-300 mt-2">
-                  {user?.email || "Your travel companion dashboard"}
+                <p className="text-sm text-[var(--text-secondary)]">
+                  {user?.email || ""}
                 </p>
               </div>
             </div>
 
-            {!edit ? (
-              <button
-                onClick={() => setEdit(true)}
-                className="flex items-center gap-2 bg-blue-500 hover:bg-blue-600 px-5 py-3 rounded-xl font-semibold"
-              >
-                <Edit size={18} /> Edit Name
-              </button>
-            ) : (
-              <button
-                onClick={handleSave}
-                className="flex items-center gap-2 bg-green-500 hover:bg-green-600 px-5 py-3 rounded-xl font-semibold"
-              >
-                <Save size={18} /> Save
-              </button>
-            )}
+            <Button variant="outline" onClick={() => navigate("/saved")}>
+              Manage Saved Trips
+            </Button>
           </div>
-        </motion.div>
+        </Card>
 
-        <div className="grid md:grid-cols-4 gap-6 mb-8">
-          <div className="bg-white/10 backdrop-blur-xl rounded-2xl p-6 shadow-xl">
-            <Plane className="mb-4 text-blue-300" />
-            <p className="text-gray-300">Total Trips</p>
-            <h2 className="text-3xl font-bold mt-2">{totalTrips}</h2>
-          </div>
-
-          <div className="bg-white/10 backdrop-blur-xl rounded-2xl p-6 shadow-xl">
-            <Wallet className="mb-4 text-green-300" />
-            <p className="text-gray-300">Total Budget</p>
-            <h2 className="text-3xl font-bold mt-2">₹{totalBudget}</h2>
-          </div>
-
-          <div className="bg-white/10 backdrop-blur-xl rounded-2xl p-6 shadow-xl">
-            <MapPin className="mb-4 text-pink-300" />
-            <p className="text-gray-300">Recent Trip</p>
-            <h2 className="text-xl font-bold mt-2">
-              {recentTrip?.destination || "No trips yet"}
-            </h2>
-          </div>
-
-          <div className="bg-white/10 backdrop-blur-xl rounded-2xl p-6 shadow-xl">
-            <Star className="mb-4 text-yellow-300" />
-            <p className="text-gray-300">Favorite Destination</p>
-            <h2 className="text-xl font-bold mt-2">
+        {/* Stats */}
+        <div className="grid sm:grid-cols-3 gap-4">
+          <Card>
+            <p className="text-xs font-semibold text-[var(--text-muted)] uppercase mb-1 flex items-center gap-1.5">
+              <Plane className="w-4 h-4 text-[var(--color-primary)]" />
+              Total Trips
+            </p>
+            <p className="font-display text-3xl font-extrabold">{trips.length}</p>
+          </Card>
+          <Card>
+            <p className="text-xs font-semibold text-[var(--text-muted)] uppercase mb-1 flex items-center gap-1.5">
+              <Wallet className="w-4 h-4 text-[var(--color-accent)]" />
+              Planned Budget
+            </p>
+            <p className="font-display text-3xl font-extrabold">
+              ₹{totalBudget.toLocaleString("en-IN")}
+            </p>
+          </Card>
+          <Card>
+            <p className="text-xs font-semibold text-[var(--text-muted)] uppercase mb-1 flex items-center gap-1.5">
+              <MapPin className="w-4 h-4 text-[var(--color-secondary)]" />
+              Top Destination
+            </p>
+            <p className="font-display text-2xl font-extrabold truncate">
               {favoriteDestination}
-            </h2>
-          </div>
+            </p>
+          </Card>
         </div>
 
-        {loading ? (
-          <p className="text-center text-gray-300">Loading dashboard...</p>
-        ) : (
-          <div className="grid lg:grid-cols-2 gap-8 mb-8">
-            <div className="bg-white/10 backdrop-blur-xl rounded-3xl p-6 shadow-xl">
-              <h2 className="text-2xl font-bold mb-6">
-                Trips by Destination
+        {/* Preferences + Badges */}
+        <div className="grid md:grid-cols-2 gap-6">
+          <Card className="space-y-4">
+            <h2 className="font-display text-xl font-bold">Travel Preferences</h2>
+            <Select
+              label="Default Currency"
+              value={prefs.currency}
+              onChange={(e) => setPrefs((p) => ({ ...p, currency: e.target.value }))}
+            >
+              <option value="INR">INR (₹)</option>
+              <option value="USD">USD ($)</option>
+              <option value="EUR">EUR (€)</option>
+              <option value="GBP">GBP (£)</option>
+            </Select>
+            <Select
+              label="Default Travel Style"
+              value={prefs.travelStyle}
+              onChange={(e) => setPrefs((p) => ({ ...p, travelStyle: e.target.value }))}
+            >
+              <option value="Balanced">Balanced</option>
+              <option value="Backpacker">Backpacker</option>
+              <option value="Luxury">Luxury</option>
+              <option value="Family">Family</option>
+              <option value="Adventure">Adventure</option>
+            </Select>
+            <Select
+              label="Theme Preference"
+              value={theme}
+              onChange={(e) => setTheme(e.target.value)}
+            >
+              <option value="system">System Default</option>
+              <option value="light">Light Mode</option>
+              <option value="dark">Dark Mode</option>
+            </Select>
+            <Button
+              loading={savingPrefs}
+              onClick={() => handleSaveProfile(tempName, prefs)}
+            >
+              Save Preferences
+            </Button>
+          </Card>
+
+          <Card className="space-y-5">
+            <div>
+              <h2 className="font-display text-xl font-bold mb-3 flex items-center gap-2">
+                <Award className="w-5 h-5 text-[var(--color-accent)]" />
+                Achievements
               </h2>
-
-              {destinationChartData.length === 0 ? (
-                <p className="text-gray-300">No trip data available.</p>
-              ) : (
-                <div className="h-72">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={destinationChartData}>
-                      <XAxis dataKey="destination" stroke="#ddd" />
-                      <YAxis stroke="#ddd" />
-                      <Tooltip />
-                      <Bar dataKey="trips" fill="#60a5fa" radius={[8, 8, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-
-            <div className="bg-white/10 backdrop-blur-xl rounded-3xl p-6 shadow-xl">
-              <h2 className="text-2xl font-bold mb-6">
-                Budget by Recent Trips
-              </h2>
-
-              {budgetChartData.length === 0 ? (
-                <p className="text-gray-300">No budget data available.</p>
-              ) : (
-                <div className="h-72">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={budgetChartData}>
-                      <XAxis dataKey="destination" stroke="#ddd" />
-                      <YAxis stroke="#ddd" />
-                      <Tooltip />
-                      <Bar
-                        dataKey="budget"
-                        fill="#34d399"
-                        radius={[8, 8, 0, 0]}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        <div className="grid lg:grid-cols-3 gap-8">
-          <div className="lg:col-span-2 bg-white/10 backdrop-blur-xl rounded-3xl p-6 shadow-xl">
-            <h2 className="text-2xl font-bold mb-6">Recent Saved Trips</h2>
-
-            {trips.length === 0 ? (
-              <p className="text-gray-300">No saved trips found.</p>
-            ) : (
-              <div className="grid md:grid-cols-2 gap-4">
-                {trips.slice(0, 4).map((trip) => (
-                  <div
-                    key={trip._id}
-                    className="bg-white/10 rounded-2xl p-5 border border-white/20"
+              <div className="flex flex-wrap gap-2">
+                {badges.map((b) => (
+                  <Badge
+                    key={b.label}
+                    tone={b.unlocked ? "success" : "neutral"}
                   >
-                    <h3 className="text-xl font-bold">
-                      {trip.destination}
-                    </h3>
-                    <p className="text-gray-300 mt-2">
-                      {trip.days || "N/A"} Days • ₹{trip.budget || "N/A"}
-                    </p>
-                  </div>
+                    {b.label} {b.unlocked ? "✓" : "(Locked)"}
+                  </Badge>
                 ))}
               </div>
-            )}
-          </div>
+            </div>
 
-          <div className="bg-white/10 backdrop-blur-xl rounded-3xl p-6 shadow-xl">
-            <h2 className="text-2xl font-bold mb-6">Trip Summary</h2>
+            <div>
+              <h3 className="text-sm font-bold uppercase tracking-wider text-[var(--text-muted)] mb-2 flex items-center gap-1.5">
+                <Activity className="w-4 h-4" />
+                Recent Activity
+              </h3>
+              {activityFeed.length === 0 ? (
+                <p className="text-xs text-[var(--text-muted)]">
+                  Plan or save a trip to see your activity feed.
+                </p>
+              ) : (
+                <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
+                  {activityFeed.map((ev) => (
+                    <li
+                      key={ev.id}
+                      className="flex justify-between p-2 rounded-lg bg-[var(--bg-surface-muted)]"
+                    >
+                      <span className="font-medium">{ev.name.replace(/_/g, " ")}</span>
+                      <span className="text-[var(--text-muted)]">
+                        {new Date(ev.timestamp).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </Card>
+        </div>
 
-            <div className="h-64">
+        {/* Chart */}
+        <Card>
+          <h2 className="font-display text-xl font-bold mb-4">Trips by Destination</h2>
+          {loading ? (
+            <Skeleton className="h-56" />
+          ) : destinationChartData.length === 0 ? (
+            <p className="text-sm text-[var(--text-secondary)] py-8 text-center">
+              Save trips to see your travel analytics here.
+            </p>
+          ) : (
+            <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={pieData}
-                    dataKey="value"
-                    outerRadius={85}
-                    label
-                  >
-                    <Cell fill="#60a5fa" />
-                    <Cell fill="#f472b6" />
-                  </Pie>
+                <BarChart data={destinationChartData}>
+                  <XAxis dataKey="destination" stroke="var(--text-muted)" />
+                  <YAxis allowDecimals={false} stroke="var(--text-muted)" />
                   <Tooltip />
-                </PieChart>
+                  <Bar
+                    dataKey="count"
+                    fill="var(--color-primary)"
+                    radius={[8, 8, 0, 0]}
+                  />
+                </BarChart>
               </ResponsiveContainer>
             </div>
-          </div>
-        </div>
+          )}
+        </Card>
       </div>
     </div>
   );

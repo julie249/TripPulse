@@ -41,8 +41,8 @@ export default function MapView({ places = [] }) {
 
   if (validPlaces.length === 0) {
     return (
-      <div className="h-[350px] rounded-2xl bg-white/10 flex items-center justify-center text-center p-6">
-        <p className="text-gray-200">
+      <div className="h-[350px] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] flex items-center justify-center text-center p-6">
+        <p className="text-sm text-[var(--text-secondary)]">
           No valid map locations available for this trip.
         </p>
       </div>
@@ -50,7 +50,7 @@ export default function MapView({ places = [] }) {
   }
 
   return (
-    <div className="h-[350px] rounded-2xl overflow-hidden">
+    <div className="h-[350px] rounded-2xl overflow-hidden border border-[var(--border-subtle)]">
       <MapContainer
         center={center}
         zoom={11}

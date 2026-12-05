@@ -1,450 +1,462 @@
-import React, { useEffect, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-import jsPDF from "jspdf";
-import html2canvas from "html2canvas";
-import { motion } from "framer-motion";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
-  MapPin,
-  Hotel,
-  ExternalLink,
-  CalendarDays,
+  Plus,
+  Trash2,
+  ArrowUp,
+  ArrowDown,
+  Share2,
+  Save,
+  CheckSquare,
+  Square,
   Wallet,
-  Plane,
-  Utensils,
-  Lightbulb,
-  CloudSun,
-  Route,
-  ShieldCheck,
-  Download,
+  FileText,
+  Compass,
 } from "lucide-react";
+import Card from "../components/ui/Card";
+import Button from "../components/ui/Button";
+import { Input, Textarea } from "../components/ui/Input";
+import { Badge, EmptyState, Skeleton } from "../components/ui/Feedback";
+import { Progress, Tabs } from "../components/ui/Controls";
+import { apiRequest } from "../config/api";
+import { useAuth } from "../context/AuthContext";
+import { useToast } from "../context/ToastContext";
+
+const DEFAULT_DOCS = [
+  { id: "passport", label: "Passport / Govt ID", done: false },
+  { id: "tickets", label: "Flight / Train Tickets", done: false },
+  { id: "hotel", label: "Hotel Confirmations", done: false },
+  { id: "insurance", label: "Travel Insurance", done: false },
+];
 
 export default function TripDetails() {
+  const { id } = useParams();
   const { state } = useLocation();
   const navigate = useNavigate();
+  const { token } = useAuth();
+  const toast = useToast();
 
-  const trip = state?.trip || state;
+  const tripId = id || state?.trip?._id || state?._id;
 
-  const [weather, setWeather] = useState(null);
-  const [loadingWeather, setLoadingWeather] = useState(true);
+  const [record, setRecord] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [tab, setTab] = useState("itinerary");
+
+  const [newActivity, setNewActivity] = useState({});
+  const [newCheckItem, setNewCheckItem] = useState("");
+  const [expenseTitle, setExpenseTitle] = useState("");
+  const [expenseAmount, setExpenseAmount] = useState("");
+
+  const loadRecord = useCallback(async () => {
+    if (!tripId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await apiRequest(`/get-trip/${tripId}`, { token, timeoutMs: 30000 });
+      const fetched = res?.trip;
+      if (fetched) {
+        setRecord({
+          ...fetched,
+          checklist:
+            fetched.checklist?.length > 0 ? fetched.checklist : DEFAULT_DOCS,
+          expenses: fetched.expenses || [],
+          notes: fetched.notes || "",
+        });
+      }
+    } catch (err) {
+      toast.error(err.message || "Could not load trip details.");
+    } finally {
+      setLoading(false);
+    }
+  }, [tripId, token, toast]);
 
   useEffect(() => {
-    if (!trip?.destination) return;
+    document.title = record?.destination
+      ? `${record.destination} Workspace — TripPulse`
+      : "Trip Details — TripPulse";
+  }, [record?.destination]);
 
-    const fetchWeather = async () => {
-      try {
-        const res = await fetch(
-          `https://trippulse-11nu.onrender.com/weather?city=${trip.destination}`
-        );
+  useEffect(() => {
+    loadRecord();
+  }, [loadRecord]);
 
-        const data = await res.json();
+  const persistUpdates = async (updatedRecord) => {
+    setSaving(true);
+    try {
+      await apiRequest(`/update-trip/${updatedRecord._id}`, {
+        method: "PUT",
+        token,
+        body: {
+          trip: updatedRecord.trip,
+          notes: updatedRecord.notes,
+          checklist: updatedRecord.checklist,
+          expenses: updatedRecord.expenses,
+        },
+      });
+      toast.success("Changes saved!");
+    } catch (err) {
+      toast.error(err.message || "Failed to save changes.");
+    } finally {
+      setSaving(false);
+    }
+  };
 
-        if (res.ok) {
-          setWeather(data);
-        } else {
-          setWeather(null);
-        }
-      } catch (err) {
-        console.log(err);
-        setWeather(null);
-      } finally {
-        setLoadingWeather(false);
-      }
+  const addPlace = (dayIdx) => {
+    const name = (newActivity[dayIdx] || "").trim();
+    if (!name || !record) return;
+    const nextDays = [...(record.trip?.days || [])];
+    nextDays[dayIdx] = {
+      ...nextDays[dayIdx],
+      places: [...(nextDays[dayIdx].places || []), { name, lat: 0, lng: 0 }],
     };
+    const next = { ...record, trip: { ...record.trip, days: nextDays } };
+    setRecord(next);
+    setNewActivity((p) => ({ ...p, [dayIdx]: "" }));
+  };
 
-    fetchWeather();
-  }, [trip?.destination]);
+  const removePlace = (dayIdx, placeIdx) => {
+    const nextDays = [...(record.trip?.days || [])];
+    const places = [...(nextDays[dayIdx].places || [])];
+    places.splice(placeIdx, 1);
+    nextDays[dayIdx] = { ...nextDays[dayIdx], places };
+    setRecord({ ...record, trip: { ...record.trip, days: nextDays } });
+  };
 
-  if (!trip) {
+  const movePlace = (dayIdx, placeIdx, dir) => {
+    const nextDays = [...(record.trip?.days || [])];
+    const places = [...(nextDays[dayIdx].places || [])];
+    const target = placeIdx + dir;
+    if (target < 0 || target >= places.length) return;
+    const [item] = places.splice(placeIdx, 1);
+    places.splice(target, 0, item);
+    nextDays[dayIdx] = { ...nextDays[dayIdx], places };
+    setRecord({ ...record, trip: { ...record.trip, days: nextDays } });
+  };
+
+  const totalSpent = useMemo(
+    () =>
+      (record?.expenses || []).reduce(
+        (sum, ex) => sum + (Number(ex.amount) || 0),
+        0
+      ),
+    [record?.expenses]
+  );
+
+  const handleShare = async () => {
+    if (!record) return;
+    try {
+      const res = await apiRequest("/share", {
+        method: "POST",
+        body: {
+          destination: record.destination,
+          days: record.days,
+          budget: record.budget,
+          trip: record.trip,
+        },
+      });
+      const url = `${window.location.origin}/share/${res.data.id}`;
+      await navigator.clipboard.writeText(url);
+      toast.success("Read-only share link copied!");
+    } catch {
+      toast.error("Could not generate share link.");
+    }
+  };
+
+  if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-indigo-950 text-white">
-        No Trip Data Found
+      <div className="max-w-5xl mx-auto py-10 px-4 space-y-4">
+        <Skeleton className="h-32" />
+        <Skeleton className="h-64" />
       </div>
     );
   }
 
-  const itineraryDays = trip.trip?.days || [];
-  const budgetBreakdown = trip.trip?.budget_breakdown || {};
-
-  const allFoods = itineraryDays.flatMap((day) => day.food || []);
-  const allTips = itineraryDays.map((day) => day.tips).filter(Boolean);
-  const allPlaces = itineraryDays.flatMap((day) => day.places || []);
-
-  const images = [
-    `https://source.unsplash.com/900x500/?${trip.destination},travel`,
-    `https://source.unsplash.com/900x500/?${trip.destination},tourism`,
-    `https://source.unsplash.com/900x500/?${trip.destination},hotel`,
-  ];
-
-  const handleDownload = async () => {
-  const element = document.getElementById("trip-details-pdf");
-
-  if (!element) {
-    alert("PDF content not found");
-    return;
+  if (!record) {
+    return (
+      <div className="min-h-[60vh] flex items-center justify-center px-4">
+        <EmptyState
+          icon={Compass}
+          title="Trip not found"
+          description="Select a trip from your Saved Trips to view and edit it."
+          action={<Button onClick={() => navigate("/saved")}>Go to Saved Trips</Button>}
+        />
+      </div>
+    );
   }
-
-  const canvas = await html2canvas(element, {
-    scale: 2,
-    useCORS: true,
-  });
-
-  const imgData = canvas.toDataURL("image/png");
-
-  const pdf = new jsPDF("p", "mm", "a4");
-
-  const pdfWidth = pdf.internal.pageSize.getWidth();
-  const pdfHeight = pdf.internal.pageSize.getHeight();
-
-  const imgWidth = pdfWidth;
-  const imgHeight = (canvas.height * imgWidth) / canvas.width;
-
-  let heightLeft = imgHeight;
-  let position = 0;
-
-  pdf.addImage(imgData, "PNG", 0, position, imgWidth, imgHeight);
-  heightLeft -= pdfHeight;
-
-  while (heightLeft > 0) {
-    position = heightLeft - imgHeight;
-    pdf.addPage();
-    pdf.addImage(imgData, "PNG", 0, position, imgWidth, imgHeight);
-    heightLeft -= pdfHeight;
-  }
-
-  pdf.save(`TripPulse-${trip.destination}.pdf`);
-};
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-indigo-950 via-purple-950 to-pink-900 text-white p-6">
-     <div id="trip-details-pdf" className="max-w-7xl mx-auto">
-
-        <div className="flex justify-between items-center mb-8">
-          <motion.button
-            onClick={() => navigate("/saved")}
-            whileHover={{ scale: 1.05 }}
-            className="flex items-center gap-2 bg-white text-gray-900 px-5 py-2 rounded-full shadow"
-          >
-            <ArrowLeft size={18} /> Back
-          </motion.button>
-
-          <button
-            onClick={handleDownload}
-            className="flex items-center gap-2 bg-blue-500 hover:bg-blue-600 px-5 py-2 rounded-full shadow"
-          >
-            <Download size={18} /> Download
-          </button>
-        </div>
-
-        <motion.div
-          initial={{ opacity: 0, y: 35 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="relative overflow-hidden rounded-3xl mb-10 shadow-2xl"
-        >
-          <img
-            src={images[0]}
-            alt={trip.destination}
-            className="w-full h-[360px] object-cover"
-          />
-
-          <div className="absolute inset-0 bg-black/55 flex flex-col justify-end p-8">
-            <p className="text-blue-200 font-semibold mb-2 flex items-center gap-2">
-              <Plane size={20} /> TripPulse Travel Plan
-            </p>
-
-            <h1 className="text-4xl md:text-6xl font-extrabold mb-4">
-              {trip.destination}
-            </h1>
-
-            <p className="max-w-2xl text-gray-200">
-              A personalized travel itinerary with day-wise places, food,
-              hotel suggestions, weather, budget insights and travel tips.
-            </p>
-          </div>
-        </motion.div>
-
-        <div className="grid md:grid-cols-4 gap-6 mb-10">
-          <div className="bg-white/10 backdrop-blur-xl rounded-2xl p-6 shadow-xl">
-            <CalendarDays className="text-blue-300 mb-3" />
-            <p className="text-gray-300">Duration</p>
-            <h2 className="text-2xl font-bold">{trip.days || "N/A"} Days</h2>
-          </div>
-
-          <div className="bg-white/10 backdrop-blur-xl rounded-2xl p-6 shadow-xl">
-            <Wallet className="text-green-300 mb-3" />
-            <p className="text-gray-300">Budget</p>
-            <h2 className="text-2xl font-bold">₹{trip.budget || "N/A"}</h2>
-          </div>
-
-          <div className="bg-white/10 backdrop-blur-xl rounded-2xl p-6 shadow-xl">
-            <MapPin className="text-pink-300 mb-3" />
-            <p className="text-gray-300">Places Covered</p>
-            <h2 className="text-2xl font-bold">{allPlaces.length}</h2>
-          </div>
-
-          <div className="bg-white/10 backdrop-blur-xl rounded-2xl p-6 shadow-xl">
-            <Utensils className="text-yellow-300 mb-3" />
-            <p className="text-gray-300">Food Ideas</p>
-            <h2 className="text-2xl font-bold">{allFoods.length}</h2>
+    <div className="min-h-[calc(100vh-4rem)] bg-[var(--bg-canvas)] py-8 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-5xl mx-auto space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Button variant="outline" size="sm" onClick={() => navigate("/saved")}>
+            <ArrowLeft className="w-4 h-4" />
+            Saved Trips
+          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" onClick={handleShare}>
+              <Share2 className="w-4 h-4" />
+              Share Link
+            </Button>
+            <Button
+              size="sm"
+              loading={saving}
+              onClick={() => persistUpdates(record)}
+            >
+              <Save className="w-4 h-4" />
+              Save Changes
+            </Button>
           </div>
         </div>
 
-        <div className="grid lg:grid-cols-3 gap-6 mb-10">
-          <div className="lg:col-span-2 bg-white/10 backdrop-blur-xl rounded-3xl p-6 shadow-xl">
-            <h2 className="text-2xl font-bold mb-5 flex items-center gap-2">
-              <CloudSun /> Live Weather
-            </h2>
+        <Card>
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <Badge tone="primary" className="mb-2">
+                Editable Workspace
+              </Badge>
+              <h1 className="font-display text-3xl font-extrabold">
+                {record.destination}
+              </h1>
+              <p className="text-sm text-[var(--text-secondary)]">
+                {record.days} days • Planned Budget ₹
+                {Number(record.budget || 0).toLocaleString("en-IN")}
+              </p>
+            </div>
 
-            {loadingWeather ? (
-              <p className="text-gray-300">Loading weather...</p>
-            ) : weather ? (
-              <div className="flex items-center gap-5">
-                <img
-                  src={`https://openweathermap.org/img/wn/${weather.icon}@2x.png`}
-                  alt="weather"
-                  className="bg-white/20 rounded-full"
-                />
-
-                <div>
-                  <p className="text-4xl font-bold">
-                    {weather.temperature}°C
-                  </p>
-
-                  <p className="text-gray-300 capitalize">
-                    {weather.condition}
-                  </p>
-
-                  <p className="text-sm text-gray-400 mt-1">
-                    Feels like {weather.feels_like}°C | Humidity:{" "}
-                    {weather.humidity}% | Wind: {weather.wind_speed} m/s
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <p className="text-red-300">Weather not available</p>
-            )}
-          </div>
-
-          <div className="bg-white/10 backdrop-blur-xl rounded-3xl p-6 shadow-xl">
-            <h2 className="text-2xl font-bold mb-4 flex items-center gap-2">
-              <ShieldCheck /> Smart Safety Tips
-            </h2>
-
-            <ul className="space-y-3 text-gray-300 text-sm">
-              <li>Keep digital and physical ID proof with you.</li>
-              <li>Share live location with family during travel.</li>
-              <li>Check weather and local alerts before visiting places.</li>
-              <li>Keep emergency cash and a power bank.</li>
-            </ul>
-          </div>
-        </div>
-
-        <div className="grid md:grid-cols-3 gap-4 mb-10">
-          {images.map((img, i) => (
-            <motion.img
-              key={i}
-              src={img}
-              whileHover={{ scale: 1.04 }}
-              className="rounded-2xl h-52 w-full object-cover shadow-xl"
-              alt="travel"
+            <Tabs
+              activeId={tab}
+              onChange={setTab}
+              tabs={[
+                { id: "itinerary", label: "Itinerary" },
+                { id: "budget", label: "Budget Tracker" },
+                { id: "checklist", label: "Checklist & Notes" },
+              ]}
             />
-          ))}
-        </div>
+          </div>
+        </Card>
 
-        <motion.div className="mb-10">
-          <h2 className="text-3xl font-bold mb-6 flex items-center gap-2">
-            <Route /> Day-wise Itinerary
-          </h2>
-
-          {itineraryDays.length === 0 ? (
-            <p className="text-gray-300">No itinerary available.</p>
-          ) : (
-            <div className="space-y-6">
-              {itineraryDays.map((day, i) => (
-                <motion.div
-                  key={i}
-                  initial={{ opacity: 0, y: 25 }}
-                  whileInView={{ opacity: 1, y: 0 }}
-                  viewport={{ once: true }}
-                  className="bg-white/10 backdrop-blur-xl border border-white/20 rounded-3xl p-6 shadow-xl"
-                >
-                  <div className="flex items-center justify-between mb-5">
-                    <h3 className="text-2xl font-bold">Day {day.day}</h3>
-                    <span className="bg-blue-500/30 px-4 py-1 rounded-full text-sm">
-                      {day.places?.length || 0} Stops
-                    </span>
-                  </div>
-
-                  <div className="grid md:grid-cols-2 gap-5">
-                    <div>
-                      <h4 className="font-semibold mb-2 flex items-center gap-2">
-                        <MapPin size={18} /> Places to Visit
-                      </h4>
-
-                      <div className="space-y-2">
-                        {day.places?.map((place, index) => (
-                          <p
-                            key={index}
-                            className="bg-white/10 rounded-xl px-4 py-2 text-gray-200"
-                          >
-                            {index + 1}. {place.name}
-                          </p>
-                        ))}
+        {tab === "itinerary" && (
+          <div className="space-y-5">
+            {(record.trip?.days || []).map((dayObj, dayIdx) => (
+              <Card key={dayObj.day || dayIdx}>
+                <h2 className="font-display text-xl font-bold text-[var(--color-primary)] mb-4">
+                  Day {dayObj.day || dayIdx + 1}
+                </h2>
+                <div className="space-y-2 mb-4">
+                  {(dayObj.places || []).map((place, pIdx) => (
+                    <div
+                      key={`${place.name}-${pIdx}`}
+                      className="flex items-center justify-between gap-2 p-3 rounded-xl bg-[var(--bg-surface-muted)]"
+                    >
+                      <span className="text-sm font-medium">{place.name}</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => movePlace(dayIdx, pIdx, -1)}
+                          aria-label="Move up"
+                          className="p-1.5 rounded-lg hover:bg-[var(--bg-surface)] cursor-pointer"
+                        >
+                          <ArrowUp className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => movePlace(dayIdx, pIdx, 1)}
+                          aria-label="Move down"
+                          className="p-1.5 rounded-lg hover:bg-[var(--bg-surface)] cursor-pointer"
+                        >
+                          <ArrowDown className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => removePlace(dayIdx, pIdx)}
+                          aria-label={`Remove ${place.name}`}
+                          className="p-1.5 rounded-lg text-[var(--color-danger)] hover:bg-[var(--color-danger-soft)] cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
                       </div>
                     </div>
-
-                    <div className="space-y-4">
-                      <div>
-                        <h4 className="font-semibold mb-2 flex items-center gap-2">
-                          <Utensils size={18} /> Food
-                        </h4>
-                        <p className="text-gray-300">
-                          {day.food?.join(", ") || "Local food options"}
-                        </p>
-                      </div>
-
-                      <div>
-                        <h4 className="font-semibold mb-2 flex items-center gap-2">
-                          <Hotel size={18} /> Hotel
-                        </h4>
-                        <p className="text-gray-300">
-                          {day.hotel || "Nearby budget stay"}
-                        </p>
-                      </div>
-
-                      <div>
-                        <h4 className="font-semibold mb-2 flex items-center gap-2">
-                          <Lightbulb size={18} /> Tip
-                        </h4>
-                        <p className="text-gray-300">
-                          {day.tips || "Start early and keep essentials."}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </motion.div>
-              ))}
-            </div>
-          )}
-        </motion.div>
-
-        <div className="grid lg:grid-cols-2 gap-6 mb-10">
-          <motion.div className="bg-white/10 backdrop-blur-xl rounded-3xl p-6 shadow-xl">
-            <h2 className="text-2xl font-bold mb-5 flex items-center gap-2">
-              <Wallet /> Budget Breakdown
-            </h2>
-
-            {Object.keys(budgetBreakdown).length === 0 ? (
-              <p className="text-gray-300">Budget breakdown not available.</p>
-            ) : (
-              <div className="space-y-4">
-                {Object.entries(budgetBreakdown).map(([key, value]) => (
-                  <div key={key}>
-                    <div className="flex justify-between mb-1">
-                      <span className="capitalize text-gray-300">{key}</span>
-                      <span className="font-semibold">{value}</span>
-                    </div>
-
-                    <div className="w-full bg-white/10 rounded-full h-3">
-                      <div
-                        className="bg-blue-400 h-3 rounded-full"
-                        style={{
-                          width: String(value).includes("%") ? value : "50%",
-                        }}
-                      ></div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </motion.div>
-
-          <motion.div className="bg-white/10 backdrop-blur-xl rounded-3xl p-6 shadow-xl">
-            <h2 className="text-2xl font-bold mb-5 flex items-center gap-2">
-              <Utensils /> Local Food Suggestions
-            </h2>
-
-            {allFoods.length === 0 ? (
-              <p className="text-gray-300">Food suggestions not available.</p>
-            ) : (
-              <div className="flex flex-wrap gap-3">
-                {[...new Set(allFoods)].map((food, index) => (
-                  <span
-                    key={index}
-                    className="bg-white/10 border border-white/20 rounded-full px-4 py-2 text-sm"
-                  >
-                    {food}
-                  </span>
-                ))}
-              </div>
-            )}
-          </motion.div>
-        </div>
-
-        <motion.div className="mb-10 bg-white/10 backdrop-blur-xl rounded-3xl p-6 shadow-xl">
-          <h2 className="text-2xl font-bold mb-5 flex items-center gap-2">
-            <Lightbulb /> Travel Tips
-          </h2>
-
-          {allTips.length === 0 ? (
-            <p className="text-gray-300">No tips available.</p>
-          ) : (
-            <div className="grid md:grid-cols-2 gap-4">
-              {allTips.map((tip, index) => (
-                <div
-                  key={index}
-                  className="bg-white/10 rounded-2xl p-4 text-gray-300"
-                >
-                  💡 {tip}
+                  ))}
                 </div>
-              ))}
-            </div>
-          )}
-        </motion.div>
 
-        <motion.div className="mb-10">
-          <h2 className="text-3xl font-bold mb-5 flex items-center gap-2">
-            <MapPin /> Location Map
-          </h2>
-
-          <iframe
-            title="map"
-            className="w-full h-80 rounded-3xl shadow-xl"
-            src={`https://www.google.com/maps?q=${trip.destination}&output=embed`}
-          />
-        </motion.div>
-
-        <motion.div className="bg-white/10 p-6 rounded-3xl backdrop-blur-xl shadow-xl mb-10">
-          <h2 className="text-2xl font-bold mb-5 flex items-center gap-2">
-            <Hotel /> Suggested Hotels
-          </h2>
-
-          <div className="grid md:grid-cols-3 gap-4">
-            {[
-              { name: "Luxury Stay Hotel", link: "https://www.booking.com" },
-              { name: "Budget Inn", link: "https://www.agoda.com" },
-              { name: "Comfort Suites", link: "https://www.airbnb.com" },
-            ].map((hotel, i) => (
-              <motion.div
-                key={i}
-                whileHover={{ scale: 1.04 }}
-                className="bg-white/10 border border-white/20 p-5 rounded-2xl"
-              >
-                <h3 className="font-semibold mb-2">{hotel.name}</h3>
-
-                <a
-                  href={hotel.link}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex items-center gap-2 text-blue-300 hover:text-blue-100"
-                >
-                  Book Now <ExternalLink size={16} />
-                </a>
-              </motion.div>
+                <div className="flex gap-2">
+                  <Input
+                    placeholder="Add activity or stop..."
+                    aria-label={`Add activity to Day ${dayObj.day || dayIdx + 1}`}
+                    value={newActivity[dayIdx] || ""}
+                    onChange={(e) =>
+                      setNewActivity((p) => ({ ...p, [dayIdx]: e.target.value }))
+                    }
+                  />
+                  <Button type="button" onClick={() => addPlace(dayIdx)}>
+                    <Plus className="w-4 h-4" />
+                    Add
+                  </Button>
+                </div>
+              </Card>
             ))}
           </div>
-        </motion.div>
+        )}
 
+        {tab === "budget" && (
+          <Card className="space-y-6">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-xl font-bold flex items-center gap-2">
+                <Wallet className="w-5 h-5 text-[var(--color-accent)]" />
+                Planned vs. Spent
+              </h2>
+              <span className="text-sm font-bold">
+                ₹{totalSpent.toLocaleString("en-IN")} / ₹
+                {Number(record.budget || 0).toLocaleString("en-IN")}
+              </span>
+            </div>
+
+            <Progress
+              value={totalSpent}
+              max={Number(record.budget) || 1}
+              label="Budget Used"
+            />
+
+            <div className="grid sm:grid-cols-3 gap-3">
+              <Input
+                placeholder="Expense (e.g., Hotel, Lunch)"
+                value={expenseTitle}
+                onChange={(e) => setExpenseTitle(e.target.value)}
+              />
+              <Input
+                type="number"
+                placeholder="Amount (₹)"
+                value={expenseAmount}
+                onChange={(e) => setExpenseAmount(e.target.value)}
+              />
+              <Button
+                type="button"
+                onClick={() => {
+                  if (!expenseTitle.trim() || !Number(expenseAmount)) return;
+                  setRecord((r) => ({
+                    ...r,
+                    expenses: [
+                      ...(r.expenses || []),
+                      {
+                        id: `${Date.now()}`,
+                        title: expenseTitle.trim(),
+                        amount: Number(expenseAmount),
+                      },
+                    ],
+                  }));
+                  setExpenseTitle("");
+                  setExpenseAmount("");
+                }}
+              >
+                <Plus className="w-4 h-4" />
+                Add Expense
+              </Button>
+            </div>
+
+            <div className="space-y-2">
+              {(record.expenses || []).map((ex) => (
+                <div
+                  key={ex.id}
+                  className="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-surface-muted)] text-sm"
+                >
+                  <span>{ex.title}</span>
+                  <div className="flex items-center gap-3">
+                    <strong>₹{Number(ex.amount).toLocaleString("en-IN")}</strong>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRecord((r) => ({
+                          ...r,
+                          expenses: r.expenses.filter((x) => x.id !== ex.id),
+                        }))
+                      }
+                      aria-label={`Delete ${ex.title}`}
+                      className="text-[var(--color-danger)] cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Card>
+        )}
+
+        {tab === "checklist" && (
+          <div className="grid md:grid-cols-2 gap-6">
+            <Card className="space-y-4">
+              <h2 className="font-display text-xl font-bold">
+                Documents &amp; Travel Checklist
+              </h2>
+              <div className="space-y-2">
+                {(record.checklist || []).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() =>
+                      setRecord((r) => ({
+                        ...r,
+                        checklist: r.checklist.map((c) =>
+                          c.id === item.id ? { ...c, done: !c.done } : c
+                        ),
+                      }))
+                    }
+                    className="w-full flex items-center gap-2.5 p-2.5 rounded-xl hover:bg-[var(--bg-surface-muted)] text-left text-sm cursor-pointer"
+                  >
+                    {item.done ? (
+                      <CheckSquare className="w-4 h-4 text-[var(--color-success)] shrink-0" />
+                    ) : (
+                      <Square className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                    )}
+                    <span className={item.done ? "line-through text-[var(--text-muted)]" : ""}>
+                      {item.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  placeholder="Add reminder (e.g., Power adapter)"
+                  value={newCheckItem}
+                  onChange={(e) => setNewCheckItem(e.target.value)}
+                />
+                <Button
+                  type="button"
+                  onClick={() => {
+                    if (!newCheckItem.trim()) return;
+                    setRecord((r) => ({
+                      ...r,
+                      checklist: [
+                        ...(r.checklist || []),
+                        { id: `${Date.now()}`, label: newCheckItem.trim(), done: false },
+                      ],
+                    }));
+                    setNewCheckItem("");
+                  }}
+                >
+                  Add
+                </Button>
+              </div>
+            </Card>
+
+            <Card className="space-y-4">
+              <h2 className="font-display text-xl font-bold flex items-center gap-2">
+                <FileText className="w-5 h-5 text-[var(--color-primary)]" />
+                Trip Notes
+              </h2>
+              <Textarea
+                rows={8}
+                placeholder="Write flight numbers, hotel check-in times, or reminders..."
+                value={record.notes || ""}
+                onChange={(e) => setRecord((r) => ({ ...r, notes: e.target.value }))}
+              />
+            </Card>
+          </div>
+        )}
       </div>
     </div>
   );

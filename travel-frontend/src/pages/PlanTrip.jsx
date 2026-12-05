@@ -1,179 +1,422 @@
-import { motion } from "framer-motion";
-import { useState } from "react";
-import TripForm from "../components/TripForm";
-import { MapPin, CalendarDays, Wallet, Sparkles } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import {
+  MapPin,
+  CalendarDays,
+  Wallet,
+  Sparkles,
+  ArrowRight,
+  ArrowLeft,
+  Check,
+  Shuffle,
+} from "lucide-react";
+import Card from "../components/ui/Card";
+import Button from "../components/ui/Button";
+import { Select } from "../components/ui/Input";
+import { Combobox, DateRangePicker, Progress, Slider } from "../components/ui/Controls";
+import { Badge } from "../components/ui/Feedback";
+import { FALLBACK_DESTINATIONS } from "../data/destinationsFallback";
+import { trackEvent } from "../utils/analytics";
+
+const DRAFT_KEY = "trippulse-plan-draft";
+
+const STYLES = [
+  { id: "Balanced", label: "Balanced", budgetHint: 18000 },
+  { id: "Backpacker", label: "Backpacker", budgetHint: 8000 },
+  { id: "Luxury", label: "Luxury", budgetHint: 65000 },
+  { id: "Family", label: "Family", budgetHint: 30000 },
+  { id: "Romantic", label: "Romantic", budgetHint: 35000 },
+  { id: "Adventure", label: "Adventure", budgetHint: 22000 },
+];
+
+const INTERESTS = [
+  "Beaches",
+  "Heritage",
+  "Food & Cafes",
+  "Adventure",
+  "Nature",
+  "Nightlife",
+  "Shopping",
+  "Wellness",
+];
+
+const CURRENCIES = [
+  { code: "INR", symbol: "₹" },
+  { code: "USD", symbol: "$" },
+  { code: "EUR", symbol: "€" },
+  { code: "GBP", symbol: "£" },
+];
 
 export default function PlanTrip() {
-  // 🌟 Live Preview State
-  const [trip, setTrip] = useState({
-    destination: "",
-    days: "",
-    budget: "",
+  const { state } = useLocation();
+  const navigate = useNavigate();
+
+  const [step, setStep] = useState(1);
+  const [errors, setErrors] = useState({});
+  const [submitting, setSubmitting] = useState(false);
+
+  const [form, setForm] = useState(() => {
+    try {
+      const draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
+      return {
+        destination: state?.destination || draft?.destination || "",
+        style: state?.style || draft?.style || "Balanced",
+        startDate: draft?.startDate || "",
+        endDate: draft?.endDate || "",
+        days: state?.days ?? draft?.days ?? 4,
+        travelers: state?.travelers ?? draft?.travelers ?? 2,
+        budget: state?.budget ?? draft?.budget ?? 18000,
+        currency: draft?.currency || "INR",
+        interests: state?.interests || draft?.interests || [],
+      };
+    } catch {
+      return {
+        destination: state?.destination || "",
+        style: "Balanced",
+        startDate: "",
+        endDate: "",
+        days: state?.days ?? 4,
+        travelers: 2,
+        budget: state?.budget ?? 18000,
+        currency: "INR",
+        interests: state?.interests || [],
+      };
+    }
   });
 
+  useEffect(() => {
+    document.title = "Plan Your Trip — TripPulse";
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(form));
+    } catch {
+      // ignore
+    }
+  }, [form]);
+
+  // Auto-calculate days when startDate & endDate are set
+  useEffect(() => {
+    if (form.startDate && form.endDate) {
+      const diff =
+        Math.round(
+          (new Date(form.endDate) - new Date(form.startDate)) /
+            (1000 * 60 * 60 * 24)
+        ) + 1;
+      if (diff >= 1 && diff <= 30) {
+        setForm((p) => ({ ...p, days: diff }));
+      }
+    }
+  }, [form.startDate, form.endDate]);
+
+  const currencySymbol =
+    CURRENCIES.find((c) => c.code === form.currency)?.symbol || "₹";
+
+  const validateStep = (targetStep) => {
+    const next = {};
+    if (targetStep === 1 && !form.destination.trim()) {
+      next.destination = "Please select or type a destination.";
+    }
+    if (targetStep === 2) {
+      if (form.days < 1 || form.days > 30) {
+        next.days = "Trip length must be 1–30 days.";
+      }
+      if (form.travelers < 1 || form.travelers > 20) {
+        next.travelers = "Travelers must be 1–20.";
+      }
+    }
+    if (targetStep === 3 && form.budget < 500) {
+      next.budget = "Budget must be at least 500.";
+    }
+    setErrors(next);
+    return Object.keys(next).length === 0;
+  };
+
+  const nextStep = () => {
+    if (!validateStep(step)) return;
+    setStep((s) => Math.min(4, s + 1));
+  };
+
+  const toggleInterest = (tag) => {
+    setForm((p) => ({
+      ...p,
+      interests: p.interests.includes(tag)
+        ? p.interests.filter((x) => x !== tag)
+        : [...p.interests, tag],
+    }));
+  };
+
+  const handleSurprise = () => {
+    const pick =
+      FALLBACK_DESTINATIONS[
+        Math.floor(Math.random() * FALLBACK_DESTINATIONS.length)
+      ];
+    setForm((p) => ({
+      ...p,
+      destination: pick.name,
+      budget: pick.avgCost,
+      interests: pick.tags || [],
+    }));
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!validateStep(1) || !validateStep(2) || !validateStep(3)) return;
+    setSubmitting(true);
+    const payload = {
+      ...form,
+      destination: form.destination.trim(),
+      days: Number(form.days),
+      budget: Number(form.budget),
+      travelers: Number(form.travelers),
+    };
+    sessionStorage.setItem("trippulse-last-query", JSON.stringify(payload));
+    trackEvent("trip_plan_submitted", {
+      destination: payload.destination,
+      days: payload.days,
+      style: payload.style,
+    });
+    navigate("/result", { state: payload });
+  };
+
   return (
-    <div className="relative min-h-screen w-full overflow-x-hidden flex flex-col items-center justify-center px-4 text-white">
-
-      {/* 🌄 Background */}
-      <motion.div
-        animate={{ scale: [1.05, 1.1, 1.05] }}
-        transition={{ duration: 20, repeat: Infinity }}
-        className="absolute inset-0 bg-cover bg-center"
-        style={{
-          backgroundImage:
-            "url('https://images.unsplash.com/photo-1501785888041-af3ef285b470')",
-        }}
-      />
-
-      {/* 🌈 Overlay */}
-      <div className="absolute inset-0 bg-gradient-to-br from-indigo-900/80 via-purple-900/70 to-blue-900/80"></div>
-
-      {/* ☁️ Clouds */}
-      {[10, 20, 30].map((top, i) => (
-        <motion.div
-          key={i}
-          animate={{ x: ["-20%", "120%"] }}
-          transition={{
-            duration: 25 + i * 5,
-            repeat: Infinity,
-            ease: "linear",
-          }}
-          className="absolute text-3xl md:text-5xl opacity-40"
-          style={{ top: `${top}%` }}
-        >
-          ☁️
-        </motion.div>
-      ))}
-
-      {/* ✈️ Plane */}
-      <motion.div
-        animate={{ x: ["-20%", "120%"], y: [0, -20, 0] }}
-        transition={{ duration: 10, repeat: Infinity }}
-        className="absolute top-24 text-3xl md:text-4xl"
-      >
-        ✈️
-      </motion.div>
-
-      {/* ✨ Sparkles */}
-      {[...Array(5)].map((_, i) => (
-        <motion.div
-          key={i}
-          animate={{ y: [0, -20, 0], opacity: [0.5, 1, 0.5] }}
-          transition={{ duration: 3 + i, repeat: Infinity }}
-          className="absolute text-yellow-300 text-xl"
-          style={{
-            top: `${20 + i * 10}%`,
-            left: `${10 + i * 15}%`,
-          }}
-        >
-          ✨
-        </motion.div>
-      ))}
-
-      {/* MAIN */}
-      <div className="relative z-10 flex flex-col items-center w-full max-w-5xl py-10">
-
-        {/* Heading */}
-        <motion.h2
-          initial={{ opacity: 0, y: -40 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="text-3xl sm:text-4xl md:text-5xl font-extrabold mb-4 text-center"
-        >
-          ✈️ Create Your Dream Trip
-        </motion.h2>
-
-        {/* Subtitle */}
-        <motion.p
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.3 }}
-          className="text-sm sm:text-base md:text-lg text-gray-200 mb-8 text-center max-w-xl"
-        >
-          Enter your details and see your trip preview instantly 👇
-        </motion.p>
-
-        {/* 💎 Layout Grid */}
-        <div className="grid md:grid-cols-2 gap-6 w-full">
-
-          {/* 📝 FORM */}
-          <motion.div
-            initial={{ opacity: 0, x: -40 }}
-            animate={{ opacity: 1, x: 0 }}
-            className="bg-white/10 backdrop-blur-2xl p-6 rounded-2xl shadow-2xl border border-white/20"
-          >
-            {/* Pass setter to TripForm */}
-            <TripForm setTrip={setTrip} />
-          </motion.div>
-
-          {/* 👀 LIVE PREVIEW */}
-          <motion.div
-            initial={{ opacity: 0, x: 40 }}
-            animate={{ opacity: 1, x: 0 }}
-            className="bg-white/10 backdrop-blur-2xl p-6 rounded-2xl shadow-2xl border border-white/20"
-          >
-            <h3 className="text-xl font-bold mb-4 flex items-center gap-2">
-              <Sparkles className="text-yellow-300" />
-              Live Preview
-            </h3>
-
-            {trip.destination ? (
-              <div className="space-y-4 text-sm">
-
-                <div className="flex items-center gap-2">
-                  <MapPin className="text-red-400" />
-                  {trip.destination}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <CalendarDays className="text-blue-400" />
-                  {trip.days || "0"} Days
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <Wallet className="text-green-400" />
-                  ₹{trip.budget || "0"}
-                </div>
-
-                {/* 💡 Smart Suggestion */}
-                <div className="mt-4 text-yellow-200 text-xs">
-                  💡 Tip: {trip.days >= 5
-                    ? "Perfect for a relaxed trip!"
-                    : "Short trip — focus on top places!"}
-                </div>
-
-              </div>
-            ) : (
-              <p className="text-gray-300 text-sm">
-                Start typing to preview your trip...
-              </p>
-            )}
-          </motion.div>
+    <div className="min-h-[calc(100vh-4rem)] bg-[var(--bg-canvas)] py-10 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-4xl mx-auto space-y-6">
+        <div className="text-center max-w-2xl mx-auto">
+          <Badge tone="primary" className="mb-2">
+            Step {step} of 4
+          </Badge>
+          <h1 className="font-display text-3xl sm:text-4xl font-extrabold mb-2">
+            Craft Your Itinerary
+          </h1>
+          <p className="text-sm text-[var(--text-secondary)]">
+            Your progress is autosaved automatically.
+          </p>
         </div>
 
-        {/* 📊 Progress Indicator */}
-        <motion.div
-          initial={{ width: 0 }}
-          animate={{
-            width: `${
-              (trip.destination ? 33 : 0) +
-              (trip.days ? 33 : 0) +
-              (trip.budget ? 34 : 0)
-            }%`,
-          }}
-          className="h-2 bg-gradient-to-r from-blue-500 to-purple-500 mt-6 rounded-full"
-        />
+        <Progress value={step} max={4} label={`Wizard Progress`} />
 
-        {/* Extra Info */}
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.6 }}
-          className="mt-8 text-center text-gray-200 text-sm max-w-2xl"
-        >
-          🌍 AI will generate your itinerary instantly  
-          💡 Smart suggestions + budget optimization included  
-        </motion.div>
+        <Card>
+          <form onSubmit={handleSubmit} className="space-y-6">
+            {step === 1 && (
+              <div className="space-y-6">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-xl font-bold flex items-center gap-2">
+                    <MapPin className="w-5 h-5 text-[var(--color-primary)]" />
+                    Where &amp; How Do You Want to Travel?
+                  </h2>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={handleSurprise}
+                  >
+                    <Shuffle className="w-3.5 h-3.5" />
+                    Surprise Me
+                  </Button>
+                </div>
 
+                <Combobox
+                  label="Destination"
+                  options={FALLBACK_DESTINATIONS.map((d) => d.name)}
+                  value={form.destination}
+                  onChange={(val) => {
+                    setForm((p) => ({ ...p, destination: val }));
+                    if (errors.destination) setErrors((e) => ({ ...e, destination: "" }));
+                  }}
+                  placeholder="Type a city or country (e.g., Goa, Kyoto, Paris)"
+                  error={errors.destination}
+                />
+
+                <div>
+                  <span className="block text-sm font-medium text-[var(--text-secondary)] mb-2">
+                    Travel Style Preset
+                  </span>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    {STYLES.map((st) => {
+                      const active = form.style === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() =>
+                            setForm((p) => ({
+                              ...p,
+                              style: st.id,
+                              budget: st.budgetHint,
+                            }))
+                          }
+                          aria-pressed={active}
+                          className={`min-h-[44px] px-3 py-2.5 rounded-xl border text-sm font-semibold transition-colors cursor-pointer ${
+                            active
+                              ? "bg-[var(--color-primary)] text-[var(--text-on-primary)] border-[var(--color-primary)]"
+                              : "bg-[var(--bg-surface-muted)] text-[var(--text-primary)] border-[var(--border-subtle)] hover:border-[var(--color-primary)]"
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {step === 2 && (
+              <div className="space-y-6">
+                <h2 className="font-display text-xl font-bold flex items-center gap-2">
+                  <CalendarDays className="w-5 h-5 text-[var(--color-primary)]" />
+                  Dates &amp; Travelers
+                </h2>
+
+                <DateRangePicker
+                  startDate={form.startDate}
+                  endDate={form.endDate}
+                  onStartChange={(val) => setForm((p) => ({ ...p, startDate: val }))}
+                  onEndChange={(val) => setForm((p) => ({ ...p, endDate: val }))}
+                />
+
+                <Slider
+                  label="Trip Duration (Days)"
+                  min={1}
+                  max={21}
+                  value={form.days}
+                  formatValue={(v) => `${v} ${v === 1 ? "day" : "days"}`}
+                  onChange={(val) => setForm((p) => ({ ...p, days: val }))}
+                />
+
+                <Slider
+                  label="Number of Travelers"
+                  min={1}
+                  max={12}
+                  value={form.travelers}
+                  formatValue={(v) => `${v} ${v === 1 ? "traveler" : "travelers"}`}
+                  onChange={(val) => setForm((p) => ({ ...p, travelers: val }))}
+                />
+              </div>
+            )}
+
+            {step === 3 && (
+              <div className="space-y-6">
+                <h2 className="font-display text-xl font-bold flex items-center gap-2">
+                  <Wallet className="w-5 h-5 text-[var(--color-accent)]" />
+                  Budget &amp; Currency
+                </h2>
+
+                <Select
+                  label="Display Currency"
+                  value={form.currency}
+                  onChange={(e) => setForm((p) => ({ ...p, currency: e.target.value }))}
+                >
+                  {CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} ({c.symbol})
+                    </option>
+                  ))}
+                </Select>
+
+                <Slider
+                  label="Total Trip Budget"
+                  min={3000}
+                  max={200000}
+                  step={1000}
+                  value={form.budget}
+                  formatValue={(v) => `${currencySymbol}${v.toLocaleString("en-IN")}`}
+                  onChange={(val) => setForm((p) => ({ ...p, budget: val }))}
+                />
+                {errors.budget && (
+                  <p role="alert" className="text-xs text-[var(--color-danger)]">
+                    {errors.budget}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {step === 4 && (
+              <div className="space-y-6">
+                <h2 className="font-display text-xl font-bold flex items-center gap-2">
+                  <Sparkles className="w-5 h-5 text-[var(--color-primary)]" />
+                  Interests &amp; Final Review
+                </h2>
+
+                <div>
+                  <span className="block text-sm font-medium text-[var(--text-secondary)] mb-2">
+                    Pick your vibe (optional)
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {INTERESTS.map((tag) => {
+                      const active = form.interests.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={() => toggleInterest(tag)}
+                          aria-pressed={active}
+                          className={`min-h-[38px] px-3.5 rounded-full text-xs font-semibold border cursor-pointer ${
+                            active
+                              ? "bg-[var(--color-primary)] text-[var(--text-on-primary)] border-[var(--color-primary)]"
+                              : "bg-[var(--bg-surface-muted)] text-[var(--text-secondary)] border-[var(--border-subtle)]"
+                          }`}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="rounded-2xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] p-5 grid sm:grid-cols-2 gap-3 text-sm">
+                  <div>
+                    <span className="text-xs text-[var(--text-muted)] block">Destination</span>
+                    <strong>{form.destination}</strong>
+                  </div>
+                  <div>
+                    <span className="text-xs text-[var(--text-muted)] block">Style</span>
+                    <strong>{form.style}</strong>
+                  </div>
+                  <div>
+                    <span className="text-xs text-[var(--text-muted)] block">Duration &amp; Group</span>
+                    <strong>
+                      {form.days} days • {form.travelers} travelers
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-xs text-[var(--text-muted)] block">Budget</span>
+                    <strong>
+                      {currencySymbol}
+                      {Number(form.budget).toLocaleString("en-IN")} ({form.currency})
+                    </strong>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between pt-4 border-t border-[var(--border-subtle)]">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={step === 1}
+                onClick={() => setStep((s) => Math.max(1, s - 1))}
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Back
+              </Button>
+
+              {step < 4 ? (
+                <Button type="button" onClick={nextStep}>
+                  Continue
+                  <ArrowRight className="w-4 h-4" />
+                </Button>
+              ) : (
+                <Button type="submit" variant="accent" size="lg" loading={submitting}>
+                  <Check className="w-4 h-4" />
+                  Generate AI Itinerary
+                </Button>
+              )}
+            </div>
+          </form>
+        </Card>
       </div>
     </div>
   );

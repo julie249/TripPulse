@@ -1,296 +1,357 @@
-import React, { useEffect, useState } from "react";
-import { motion } from "framer-motion";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   MapPin,
   Trash2,
   Calendar,
   Wallet,
-  ArrowLeft,
   Search,
-  Users,
   Eye,
+  Compass,
+  RefreshCw,
+  Heart,
+  GripVertical,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
 import DeleteModal from "../components/DeleteModal";
+import Button from "../components/ui/Button";
+import Card from "../components/ui/Card";
+import { Input, Select } from "../components/ui/Input";
+import { Badge, EmptyState, Skeleton } from "../components/ui/Feedback";
+import { apiRequest } from "../config/api";
+import { useAuth } from "../context/AuthContext";
+import { useToast } from "../context/ToastContext";
+import { FALLBACK_DESTINATIONS } from "../data/destinationsFallback";
+
+const OFFLINE_CACHE_KEY = "trippulse-saved-trips-cache";
+
+function getCoverImage(dest) {
+  const match = FALLBACK_DESTINATIONS.find((d) =>
+    (dest || "").toLowerCase().includes(d.name.toLowerCase().split(" ")[0])
+  );
+  return (
+    match?.image ||
+    "https://images.unsplash.com/photo-1501785888041-af3ef285b470?auto=format&fit=crop&w=800&q=80"
+  );
+}
 
 export default function SavedTrips() {
   const [trips, setTrips] = useState([]);
   const [loading, setLoading] = useState(true);
-
+  const [slowNotice, setSlowNotice] = useState(false);
+  const [error, setError] = useState("");
   const [search, setSearch] = useState("");
-  const [budgetFilter, setBudgetFilter] = useState("all");
-  const [sortOrder, setSortOrder] = useState("newest");
+  const [onlyFavorites, setOnlyFavorites] = useState(false);
+  const [sortOrder, setSortOrder] = useState("custom");
+  const [selectedId, setSelectedId] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [dragIndex, setDragIndex] = useState(null);
 
-  const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [selectedTripId, setSelectedTripId] = useState(null);
-
+  const { token } = useAuth();
+  const toast = useToast();
   const navigate = useNavigate();
 
-  useEffect(() => {
-    const fetchTrips = async () => {
-      const token = localStorage.getItem("token");
-
-      if (!token) {
-        alert("Please login first to view saved trips");
-        navigate("/login");
-        return;
-      }
-
+  const fetchTrips = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = await apiRequest("/get-trips", {
+        token,
+        timeoutMs: 35000,
+        retries: 1,
+        onSlow: setSlowNotice,
+      });
+      const list = Array.isArray(data) ? data : [];
+      setTrips(list);
+      localStorage.setItem(OFFLINE_CACHE_KEY, JSON.stringify(list));
+    } catch (err) {
       try {
-        const res = await fetch("https://trippulse-11nu.onrender.com/get-trips", {
-          method: "GET",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
-
-        const data = await res.json();
-
-        if (!res.ok) {
-          alert(data.error || "Failed to fetch saved trips");
+        const cached = JSON.parse(localStorage.getItem(OFFLINE_CACHE_KEY) || "null");
+        if (Array.isArray(cached) && cached.length > 0) {
+          setTrips(cached);
+          toast.info("Showing offline cached trips while server wakes up.");
           return;
         }
-
-        setTrips(data);
-      } catch (err) {
-        console.log(err);
-        alert("Could not connect to backend");
-      } finally {
-        setLoading(false);
+      } catch {
+        // ignore
       }
-    };
-
-    fetchTrips();
-  }, [navigate]);
-
-  const deleteTrip = async (id) => {
-    const token = localStorage.getItem("token");
-
-    if (!token) {
-      alert("Please login first");
-      navigate("/login");
-      return;
+      setError(err.message || "Could not fetch saved trips.");
+    } finally {
+      setLoading(false);
     }
+  }, [token, toast]);
+
+  useEffect(() => {
+    document.title = "Saved Trips — TripPulse";
+    fetchTrips();
+  }, [fetchTrips]);
+
+  const toggleFavorite = async (trip) => {
+    const nextFav = !trip.favorite;
+    setTrips((curr) =>
+      curr.map((t) => (t._id === trip._id ? { ...t, favorite: nextFav } : t))
+    );
+    try {
+      await apiRequest(`/update-trip/${trip._id}`, {
+        method: "PUT",
+        token,
+        body: { favorite: nextFav },
+      });
+    } catch {
+      setTrips((curr) =>
+        curr.map((t) => (t._id === trip._id ? { ...t, favorite: !nextFav } : t))
+      );
+      toast.error("Could not update favorite.");
+    }
+  };
+
+  const handleDropReorder = async (targetIdx) => {
+    if (dragIndex === null || dragIndex === targetIdx) return;
+    const reordered = [...trips];
+    const [moved] = reordered.splice(dragIndex, 1);
+    reordered.splice(targetIdx, 0, moved);
+    setTrips(reordered);
+    setDragIndex(null);
+    localStorage.setItem(OFFLINE_CACHE_KEY, JSON.stringify(reordered));
 
     try {
-      const res = await fetch(`https://trippulse-11nu.onrender.com/delete-trip/${id}`, {
-        method: "DELETE",
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        alert(data.error || "Delete failed");
-        return;
-      }
-
-      setTrips((prev) => prev.filter((t) => t._id !== id));
-      setShowDeleteModal(false);
-      setSelectedTripId(null);
-    } catch (err) {
-      console.log(err);
-      alert("Server error");
+      await Promise.all(
+        reordered.map((t, idx) =>
+          apiRequest(`/update-trip/${t._id}`, {
+            method: "PUT",
+            token,
+            body: { order: idx },
+          })
+        )
+      );
+    } catch {
+      // keep local order
     }
   };
 
-  const openDeleteModal = (id) => {
-    setSelectedTripId(id);
-    setShowDeleteModal(true);
+  const confirmDelete = async () => {
+    if (!selectedId) return;
+    const prevTrips = trips;
+    setDeleting(true);
+    setTrips((curr) => curr.filter((t) => t._id !== selectedId));
+
+    try {
+      await apiRequest(`/delete-trip/${selectedId}`, {
+        method: "DELETE",
+        token,
+      });
+      toast.success("Trip deleted.");
+      setSelectedId(null);
+    } catch (err) {
+      setTrips(prevTrips);
+      toast.error(err.message || "Delete failed.");
+    } finally {
+      setDeleting(false);
+    }
   };
 
-  const filteredTrips = trips
-    .filter((trip) =>
-      trip.destination?.toLowerCase().includes(search.toLowerCase())
-    )
-    .filter((trip) => {
-      const budget = Number(trip.budget);
-
-      if (budgetFilter === "low") return budget <= 10000;
-      if (budgetFilter === "medium") return budget > 10000 && budget <= 50000;
-      if (budgetFilter === "high") return budget > 50000;
-
-      return true;
-    })
-    .sort((a, b) => {
-      if (sortOrder === "newest") {
-        return new Date(b.createdAt) - new Date(a.createdAt);
-      }
-
-      if (sortOrder === "oldest") {
-        return new Date(a.createdAt) - new Date(b.createdAt);
-      }
-
-      if (sortOrder === "budgetLow") {
-        return Number(a.budget) - Number(b.budget);
-      }
-
-      if (sortOrder === "budgetHigh") {
-        return Number(b.budget) - Number(a.budget);
-      }
-
-      return 0;
+  const filteredTrips = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = trips.filter((t) => {
+      const matchSearch = (t.destination || "").toLowerCase().includes(q);
+      const matchFav = !onlyFavorites || Boolean(t.favorite);
+      return matchSearch && matchFav;
     });
+    if (sortOrder === "custom") return list;
+    return [...list].sort((a, b) => {
+      if (sortOrder === "oldest") return new Date(a.createdAt) - new Date(b.createdAt);
+      if (sortOrder === "budget-high") return Number(b.budget || 0) - Number(a.budget || 0);
+      if (sortOrder === "budget-low") return Number(a.budget || 0) - Number(b.budget || 0);
+      return new Date(b.createdAt) - new Date(a.createdAt);
+    });
+  }, [trips, search, onlyFavorites, sortOrder]);
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-indigo-950 via-purple-950 to-pink-900 text-white p-6">
-      <div className="max-w-7xl mx-auto">
-        <div className="flex justify-between items-center mb-10">
-          <button
-            onClick={() => navigate("/")}
-            className="flex items-center gap-2 bg-white text-black px-4 py-2 rounded-full hover:bg-gray-200"
-          >
-            <ArrowLeft size={18} /> Back
-          </button>
-
-          <h1 className="text-3xl md:text-5xl font-bold text-center">
-            ⭐ Saved Trips
-          </h1>
-
-          <div className="w-20"></div>
+    <div className="min-h-[calc(100vh-4rem)] bg-[var(--bg-canvas)] text-[var(--text-primary)] py-10 px-4 sm:px-6 lg:px-8">
+      <div className="max-w-6xl mx-auto space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="font-display text-3xl font-extrabold">Saved Trips</h1>
+            <p className="text-sm text-[var(--text-secondary)]">
+              Drag cards to reorder, favorite your top picks, or open full editable details.
+            </p>
+          </div>
+          <div className="flex gap-2">
+            <Button
+              variant={onlyFavorites ? "accent" : "outline"}
+              onClick={() => setOnlyFavorites((p) => !p)}
+            >
+              <Heart className={`w-4 h-4 ${onlyFavorites ? "fill-current" : ""}`} />
+              Favorites
+            </Button>
+            <Button onClick={() => navigate("/plan")}>
+              <Compass className="w-4 h-4" />
+              Plan New Trip
+            </Button>
+          </div>
         </div>
 
-        <div className="bg-white/10 backdrop-blur-xl rounded-3xl p-6 mb-8 shadow-xl">
-          <div className="grid md:grid-cols-3 gap-4">
-            <div className="relative">
-              <Search
-                size={18}
-                className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-300"
-              />
-              <input
-                type="text"
-                placeholder="Search destination..."
+        <Card padding="p-4">
+          <div className="grid sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <Input
+                type="search"
+                icon={Search}
+                placeholder="Search saved trips by destination..."
+                aria-label="Search saved trips"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full bg-white/10 border border-white/20 rounded-xl pl-11 pr-4 py-3 outline-none placeholder:text-gray-300"
               />
             </div>
-
-            <select
-              value={budgetFilter}
-              onChange={(e) => setBudgetFilter(e.target.value)}
-              className="bg-white/10 border border-white/20 rounded-xl px-4 py-3 outline-none"
-            >
-              <option className="text-black" value="all">
-                All Budgets
-              </option>
-              <option className="text-black" value="low">
-                Below ₹10,000
-              </option>
-              <option className="text-black" value="medium">
-                ₹10,000 - ₹50,000
-              </option>
-              <option className="text-black" value="high">
-                Above ₹50,000
-              </option>
-            </select>
-
-            <select
+            <Select
+              aria-label="Sort saved trips"
               value={sortOrder}
               onChange={(e) => setSortOrder(e.target.value)}
-              className="bg-white/10 border border-white/20 rounded-xl px-4 py-3 outline-none"
             >
-              <option className="text-black" value="newest">
-                Newest First
-              </option>
-              <option className="text-black" value="oldest">
-                Oldest First
-              </option>
-              <option className="text-black" value="budgetLow">
-                Budget: Low to High
-              </option>
-              <option className="text-black" value="budgetHigh">
-                Budget: High to Low
-              </option>
-            </select>
+              <option value="custom">Custom Order</option>
+              <option value="newest">Newest first</option>
+              <option value="oldest">Oldest first</option>
+              <option value="budget-high">Budget: High to Low</option>
+              <option value="budget-low">Budget: Low to High</option>
+            </Select>
           </div>
-        </div>
+        </Card>
 
         {loading ? (
-          <p className="text-center text-gray-300 text-lg">
-            Loading saved trips...
-          </p>
-        ) : filteredTrips.length === 0 ? (
-          <div className="text-center bg-white/10 rounded-3xl p-10">
-            <p className="text-gray-300 text-lg">
-              No matching saved trips found 😢
-            </p>
-            <button
-              onClick={() => navigate("/plan-trip")}
-              className="mt-5 bg-blue-500 hover:bg-blue-600 px-6 py-3 rounded-full font-semibold"
-            >
-              Plan New Trip
-            </button>
-          </div>
-        ) : (
-          <>
-            <p className="text-gray-300 mb-5">
-              Showing {filteredTrips.length} of {trips.length} saved trips
-            </p>
-
-            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-              {filteredTrips.map((trip, index) => (
-                <motion.div
-                  key={trip._id || index}
-                  whileHover={{ scale: 1.03 }}
-                  className="bg-white/10 backdrop-blur-xl border border-white/20 p-6 rounded-3xl shadow-xl"
-                >
-                  <h2 className="text-2xl font-bold mb-3 flex items-center gap-2">
-                    <MapPin size={22} />
-                    {trip.destination}
-                  </h2>
-
-                  <div className="text-sm text-gray-300 space-y-3 mb-6">
-                    <p className="flex items-center gap-2">
-                      <Calendar size={16} />
-                      {trip.days || "N/A"} Days
-                    </p>
-
-                    <p className="flex items-center gap-2">
-                      <Wallet size={16} />₹{trip.budget || "N/A"}
-                    </p>
-
-                    <p className="flex items-center gap-2">
-                      <Users size={16} />
-                      {trip.travelers || "N/A"} Travelers
-                    </p>
-                  </div>
-
-                  <div className="flex justify-between items-center gap-3">
-                    <button
-                      onClick={() => openDeleteModal(trip._id)}
-                      className="flex items-center gap-2 text-red-300 hover:text-red-100"
-                    >
-                      <Trash2 size={17} /> Delete
-                    </button>
-
-                    <button
-                      onClick={() =>
-                        navigate("/trip-details", {
-                          state: { trip },
-                        })
-                      }
-                      className="flex items-center gap-2 bg-blue-500 hover:bg-blue-600 px-4 py-2 rounded-full text-sm font-semibold"
-                    >
-                      <Eye size={16} /> View
-                    </button>
-                  </div>
-                </motion.div>
-              ))}
+          <div className="space-y-4">
+            {slowNotice && (
+              <p className="text-sm text-[var(--text-secondary)] text-center">
+                Waking up the server (up to a minute on first visit)...
+              </p>
+            )}
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+              <Skeleton className="h-64" />
+              <Skeleton className="h-64" />
+              <Skeleton className="h-64" />
             </div>
-          </>
+          </div>
+        ) : error ? (
+          <EmptyState
+            icon={Compass}
+            title="Could not load saved trips"
+            description={error}
+            action={
+              <Button onClick={fetchTrips}>
+                <RefreshCw className="w-4 h-4" />
+                Retry
+              </Button>
+            }
+          />
+        ) : filteredTrips.length === 0 ? (
+          <EmptyState
+            icon={MapPin}
+            title={search || onlyFavorites ? "No matching trips" : "No saved trips yet"}
+            description={
+              search || onlyFavorites
+                ? "Try clearing your search or favorite filter."
+                : "Generate your first AI travel itinerary and save it to view it here."
+            }
+            action={<Button onClick={() => navigate("/plan")}>Plan a Trip</Button>}
+          />
+        ) : (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            {filteredTrips.map((t, idx) => (
+              <Card
+                key={t._id}
+                padding="p-0"
+                draggable={sortOrder === "custom"}
+                onDragStart={() => setDragIndex(idx)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={() => handleDropReorder(idx)}
+                className="overflow-hidden flex flex-col justify-between group"
+              >
+                <div className="relative h-40 overflow-hidden bg-[var(--bg-surface-muted)]">
+                  <img
+                    src={getCoverImage(t.destination)}
+                    alt={t.destination}
+                    loading="lazy"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  />
+                  <div className="absolute top-2.5 left-2.5 right-2.5 flex justify-between items-center">
+                    {sortOrder === "custom" ? (
+                      <span
+                        title="Drag to reorder"
+                        className="p-1.5 rounded-lg bg-black/45 text-white cursor-grab"
+                      >
+                        <GripVertical className="w-4 h-4" />
+                      </span>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => toggleFavorite(t)}
+                      aria-label={t.favorite ? "Unfavorite trip" : "Favorite trip"}
+                      className="min-w-[38px] min-h-[38px] rounded-full bg-black/45 text-white flex items-center justify-center cursor-pointer"
+                    >
+                      <Heart
+                        className={`w-4 h-4 ${t.favorite ? "fill-rose-500 text-rose-500" : ""}`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-5 flex-1 flex flex-col justify-between gap-4">
+                  <div>
+                    <div className="flex items-start justify-between gap-2 mb-2">
+                      <h2 className="font-display text-xl font-bold">{t.destination}</h2>
+                      <Badge tone="primary">{t.days}d</Badge>
+                    </div>
+                    <div className="space-y-1 text-sm text-[var(--text-secondary)]">
+                      <p className="flex items-center gap-2">
+                        <Wallet className="w-4 h-4 text-[var(--color-accent)]" />
+                        ₹{Number(t.budget || 0).toLocaleString("en-IN")}
+                      </p>
+                      <p className="flex items-center gap-2">
+                        <Calendar className="w-4 h-4 text-[var(--text-muted)]" />
+                        {t.createdAt ? new Date(t.createdAt).toLocaleDateString() : "Saved"}
+                      </p>
+                    </div>
+                    {t.tags?.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 mt-3">
+                        {t.tags.map((tag) => (
+                          <Badge key={tag} tone="neutral">
+                            {tag}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex gap-2 pt-3 border-t border-[var(--border-subtle)]">
+                    <Button
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => navigate(`/trip/${t._id}`)}
+                    >
+                      <Eye className="w-4 h-4" />
+                      Manage &amp; Edit
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      aria-label={`Delete ${t.destination} trip`}
+                      onClick={() => setSelectedId(t._id)}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </Button>
+                  </div>
+                </div>
+              </Card>
+            ))}
+          </div>
         )}
       </div>
 
       <DeleteModal
-        isOpen={showDeleteModal}
-        onClose={() => {
-          setShowDeleteModal(false);
-          setSelectedTripId(null);
-        }}
-        onConfirm={() => deleteTrip(selectedTripId)}
+        isOpen={Boolean(selectedId)}
+        onClose={() => setSelectedId(null)}
+        onConfirm={confirmDelete}
+        loading={deleting}
       />
     </div>
   );
