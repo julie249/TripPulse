@@ -12,3 +12,5 @@ travel-backend/data/store.json
 # general
 .env
 *.log
+test-results/
+travel-frontend/test-results/

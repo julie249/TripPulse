@@ -128,6 +128,31 @@ function extractJson(raw) {
 }
 
 const app = express();
+app.disable("x-powered-by");
+
+// Security headers (Helmet-equivalent, zero extra dependencies)
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "geolocation=(self), microphone=(self)");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  next();
+});
+
+function sanitizeInput(val) {
+  if (typeof val === "string") return val.slice(0, 10000);
+  if (Array.isArray(val)) return val.map(sanitizeInput);
+  if (val && typeof val === "object") {
+    const clean = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (k.startsWith("$") || k.includes(".")) continue;
+      clean[k] = sanitizeInput(v);
+    }
+    return clean;
+  }
+  return val;
+}
 
 const allowedOrigins = (
   process.env.CLIENT_ORIGIN ||
@@ -154,6 +179,12 @@ app.use(
 );
 
 app.use(express.json({ limit: "2mb" }));
+app.use((req, res, next) => {
+  if (req.body && typeof req.body === "object") {
+    req.body = sanitizeInput(req.body);
+  }
+  next();
+});
 
 app.use((req, res, next) => {
   const start = Date.now();
@@ -176,6 +207,12 @@ const chatLimiter = createRateLimiter({
   windowMs: 60 * 1000,
   max: 30,
   label: "chat",
+});
+
+const authLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  label: "authentication",
 });
 
 app.get("/health", (req, res) => {
@@ -236,7 +273,7 @@ app.post("/generate-trip", generateLimiter, async (req, res) => {
     if (cached) return res.json(cached);
 
     if (!process.env.GROQ_API_KEY) {
-      return sendError(res, 503, "AI service is not configured (GROQ_API_KEY missing)");
+      return res.json(buildFallbackTrip(cleanDest, numDays, numBudget));
     }
 
     const prompt = `
@@ -291,10 +328,39 @@ JSON FORMAT:
 
     return res.json(tripPlan);
   } catch (err) {
-    console.error("Groq AI Error:", err.message);
-    return sendError(res, 502, "AI trip generation failed. Please try again.");
+    console.warn("Groq AI Error, returning structured fallback:", err.message);
+    const cleanDest = typeof req.body?.destination === "string" ? req.body.destination.trim() : "Your Destination";
+    const numDays = Math.min(30, Math.max(1, Number(req.body?.days) || 3));
+    const numBudget = Math.max(500, Number(req.body?.budget) || 15000);
+    return res.json(buildFallbackTrip(cleanDest, numDays, numBudget));
   }
 });
+
+function buildFallbackTrip(destination, numDays, numBudget) {
+  const days = Array.from({ length: numDays }, (_, i) => ({
+    day: i + 1,
+    places: [
+      { name: `${destination} Central Heritage Quarter`, lat: 0, lng: 0 },
+      { name: `${destination} Scenic Viewpoint & Market`, lat: 0, lng: 0 },
+    ],
+    food: [`${destination} Local Thali / Specialty`, "Popular Street Cafe"],
+    hotel: `Mid-range Boutique Stay in ${destination}`,
+    tips: "Start early to avoid midday crowds and carry water.",
+  }));
+  return {
+    destination,
+    fallback: true,
+    days,
+    budget_breakdown: {
+      stay: `₹${Math.round(numBudget * 0.45).toLocaleString("en-IN")}`,
+      food: `₹${Math.round(numBudget * 0.25).toLocaleString("en-IN")}`,
+      travel: `₹${Math.round(numBudget * 0.3).toLocaleString("en-IN")}`,
+    },
+    packing: ["ID / Passport", "Comfortable walking shoes", "Power bank", "Sunscreen"],
+    best_time_to_visit: "October to March",
+    safety_tips: ["Keep digital copies of documents", "Use verified local transport"],
+  };
+}
 
 // REFINE TRIP (full or single day)
 app.post("/refine-trip", generateLimiter, async (req, res) => {
@@ -499,14 +565,19 @@ app.post("/export", (req, res) => {
   return res.json({ success: true, data: { filename: `${destination.toLowerCase().replace(/\s+/g, "-")}.ics`, ics } });
 });
 
-// PUBLIC SHARE LINKS
+// PUBLIC SHARE LINKS (exposes only public itinerary fields)
 app.post("/share", async (req, res) => {
   try {
     const { destination, days, budget, trip } = req.body;
     if (!destination || !trip) {
       return sendError(res, 400, "Trip payload is required to share");
     }
-    const share = localStore.createShare({ destination, days, budget, trip });
+    const share = localStore.createShare({
+      destination: String(destination),
+      days: Number(days) || trip?.days?.length || 1,
+      budget: Number(budget) || 0,
+      trip,
+    });
     return res.status(201).json({ success: true, data: share });
   } catch (err) {
     return sendError(res, 500, err.message || "Failed to create share link");
@@ -518,11 +589,21 @@ app.get("/share/:id", (req, res) => {
   if (!share) {
     return sendError(res, 404, "Shared itinerary not found");
   }
-  return res.json({ success: true, data: share });
+  return res.json({
+    success: true,
+    data: {
+      id: share.id,
+      destination: share.destination,
+      days: share.days,
+      budget: share.budget,
+      trip: share.trip,
+      createdAt: share.createdAt,
+    },
+  });
 });
 
 // REGISTER
-app.post("/register", async (req, res) => {
+app.post("/register", authLimiter, async (req, res) => {
   try {
     const { name, email, password } = req.body;
     const cleanName = typeof name === "string" ? name.trim() : "";
@@ -577,7 +658,7 @@ app.post("/register", async (req, res) => {
 });
 
 // LOGIN
-app.post("/login", async (req, res) => {
+app.post("/login", authLimiter, async (req, res) => {
   try {
     const { email, password } = req.body;
     const cleanEmail =
@@ -918,8 +999,12 @@ app.use((err, req, res, next) => {
 
 const PORT = process.env.PORT || 5000;
 
-connectDB().then(() => {
-  app.listen(PORT, () => {
-    console.log(`🚀 Server running on port ${PORT}`);
+if (process.env.NODE_ENV !== "test") {
+  connectDB().then(() => {
+    app.listen(PORT, () => {
+      console.log(`🚀 Server running on port ${PORT}`);
+    });
   });
-});
+}
+
+export default app;

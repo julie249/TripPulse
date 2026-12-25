@@ -404,12 +404,18 @@ export default function PlanTrip() {
               </Button>
 
               {step < 4 ? (
-                <Button type="button" onClick={nextStep}>
+                <Button key="wizard-next" type="button" onClick={nextStep}>
                   Continue
                   <ArrowRight className="w-4 h-4" />
                 </Button>
               ) : (
-                <Button type="submit" variant="accent" size="lg" loading={submitting}>
+                <Button
+                  key="wizard-submit"
+                  type="submit"
+                  variant="accent"
+                  size="lg"
+                  loading={submitting}
+                >
                   <Check className="w-4 h-4" />
                   Generate AI Itinerary
                 </Button>
