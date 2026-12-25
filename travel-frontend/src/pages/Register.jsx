@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { User, Mail, Lock, Eye, EyeOff, UserPlus, Sparkles } from "lucide-react";
 import Card from "../components/ui/Card";
 import Button from "../components/ui/Button";
+import GoogleSignInButton from "../components/GoogleSignInButton";
 import { Input } from "../components/ui/Input";
 import { Progress } from "../components/ui/Controls";
 import { apiRequest } from "../config/api";
@@ -184,6 +185,13 @@ export default function Register() {
               Create Account
             </Button>
           </form>
+
+          <div className="mt-5 pt-5 border-t border-[var(--border-subtle)] space-y-3">
+            <p className="text-center text-xs text-[var(--text-muted)]">
+              Or sign up with Google
+            </p>
+            <GoogleSignInButton mode="signup" />
+          </div>
 
           <p className="text-center mt-6 text-sm text-[var(--text-secondary)]">
             Already have an account?{" "}

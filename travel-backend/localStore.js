@@ -42,13 +42,23 @@ export const localStore = {
     return store.users.find((u) => u._id === id) || null;
   },
 
-  createUser({ name, email, password }) {
+  createUser({
+    name,
+    email,
+    password = null,
+    googleId = null,
+    authProvider = "local",
+    avatar = null,
+  }) {
     const store = readStore();
     const user = {
       _id: crypto.randomUUID(),
       name,
       email,
       password,
+      googleId,
+      authProvider,
+      avatar,
       preferences: {
         currency: "INR",
         units: "metric",

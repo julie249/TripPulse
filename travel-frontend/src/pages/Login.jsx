@@ -4,6 +4,7 @@ import { Mail, Lock, Eye, EyeOff, LogIn, Sparkles } from "lucide-react";
 import Card from "../components/ui/Card";
 import Button from "../components/ui/Button";
 import Modal from "../components/ui/Modal";
+import GoogleSignInButton from "../components/GoogleSignInButton";
 import { Input } from "../components/ui/Input";
 import { apiRequest } from "../config/api";
 import { useAuth } from "../context/AuthContext";
@@ -164,28 +165,11 @@ export default function Login() {
             </Button>
           </form>
 
-          <div className="mt-5 pt-5 border-t border-[var(--border-subtle)] space-y-2">
+          <div className="mt-5 pt-5 border-t border-[var(--border-subtle)] space-y-3">
             <p className="text-center text-xs text-[var(--text-muted)]">
-              Quick social sign-in (coming soon)
+              Or continue with Google
             </p>
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => toast.info("Google OAuth coming soon. Use email login for now.")}
-              >
-                Google
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => toast.info("GitHub OAuth coming soon. Use email login for now.")}
-              >
-                GitHub
-              </Button>
-            </div>
+            <GoogleSignInButton mode="signin" />
           </div>
 
           <p className="text-center mt-6 text-sm text-[var(--text-secondary)]">

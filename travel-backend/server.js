@@ -157,7 +157,7 @@ function sanitizeInput(val) {
 const allowedOrigins = (
   process.env.CLIENT_ORIGIN ||
   process.env.FRONTEND_URL ||
-  "http://localhost:5173,https://trippulse-frontend.onrender.com"
+  "http://localhost:5173,https://trippulse-rho.vercel.app,https://trippulse-frontend.onrender.com"
 )
   .split(",")
   .map((s) => s.trim())
@@ -676,6 +676,14 @@ app.post("/login", authLimiter, async (req, res) => {
       return sendError(res, 401, "Invalid email or password");
     }
 
+    if (!user.password) {
+      return sendError(
+        res,
+        401,
+        "This account uses Google Sign-In. Please continue with Google."
+      );
+    }
+
     const isMatch = await bcrypt.compare(password, user.password);
 
     if (!isMatch) {
@@ -694,11 +702,145 @@ app.post("/login", authLimiter, async (req, res) => {
         id: user._id,
         name: user.name,
         email: user.email,
+        avatar: user.avatar || null,
+        authProvider: user.authProvider || "local",
         preferences: user.preferences || { currency: "INR", units: "metric", travelStyle: "Balanced" },
       },
     });
   } catch (err) {
     return sendError(res, 500, err.message || "Login failed");
+  }
+});
+
+// Verify Google ID token using Google's tokeninfo endpoint (strict iss/aud/exp/email_verified checks)
+async function verifyGoogleIdToken(credential) {
+  const clientId = process.env.GOOGLE_CLIENT_ID;
+  if (!clientId) {
+    const err = new Error("Google Sign-In is not configured on the server");
+    err.status = 503;
+    throw err;
+  }
+
+  const res = await fetch(
+    `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
+  );
+
+  if (!res.ok) {
+    const err = new Error("Invalid or expired Google credential");
+    err.status = 401;
+    throw err;
+  }
+
+  const payload = await res.json();
+  const validIssuers = ["https://accounts.google.com", "accounts.google.com"];
+  if (!validIssuers.includes(payload.iss)) {
+    const err = new Error("Invalid Google token issuer");
+    err.status = 401;
+    throw err;
+  }
+  if (payload.aud !== clientId) {
+    const err = new Error("Google token audience mismatch");
+    err.status = 401;
+    throw err;
+  }
+  if (String(payload.email_verified) !== "true") {
+    const err = new Error("Google account email is not verified");
+    err.status = 401;
+    throw err;
+  }
+  if (!payload.exp || Number(payload.exp) * 1000 <= Date.now()) {
+    const err = new Error("Google credential has expired");
+    err.status = 401;
+    throw err;
+  }
+  if (!payload.sub || !payload.email) {
+    const err = new Error("Google credential is missing required profile claims");
+    err.status = 401;
+    throw err;
+  }
+
+  return {
+    googleId: String(payload.sub),
+    email: String(payload.email).trim().toLowerCase(),
+    name: String(payload.name || payload.email.split("@")[0]).trim(),
+    avatar: payload.picture ? String(payload.picture) : null,
+  };
+}
+
+// GOOGLE SIGN-IN
+app.post("/auth/google", authLimiter, async (req, res) => {
+  try {
+    const credential =
+      typeof req.body?.credential === "string" ? req.body.credential.trim() : "";
+
+    if (!credential) {
+      return sendError(res, 400, "Google credential token is required");
+    }
+
+    const googleProfile = await verifyGoogleIdToken(credential);
+
+    let user = isDbConnected()
+      ? await User.findOne({ email: googleProfile.email })
+      : localStore.findUserByEmail(googleProfile.email);
+
+    let isNewUser = false;
+
+    if (user) {
+      // Link Google account without overwriting existing password or creating duplicate
+      const linkUpdates = {};
+      if (!user.googleId) linkUpdates.googleId = googleProfile.googleId;
+      if (!user.avatar && googleProfile.avatar) linkUpdates.avatar = googleProfile.avatar;
+
+      if (Object.keys(linkUpdates).length > 0) {
+        user = isDbConnected()
+          ? await User.findByIdAndUpdate(user._id, linkUpdates, { new: true })
+          : localStore.updateUser(user._id, linkUpdates);
+      }
+    } else {
+      isNewUser = true;
+      user = isDbConnected()
+        ? await User.create({
+            name: googleProfile.name,
+            email: googleProfile.email,
+            password: null,
+            googleId: googleProfile.googleId,
+            authProvider: "google",
+            avatar: googleProfile.avatar,
+          })
+        : localStore.createUser({
+            name: googleProfile.name,
+            email: googleProfile.email,
+            password: null,
+            googleId: googleProfile.googleId,
+            authProvider: "google",
+            avatar: googleProfile.avatar,
+          });
+    }
+
+    const token = jwt.sign({ id: user._id }, JWT_SECRET, {
+      expiresIn: "7d",
+    });
+
+    return res.status(isNewUser ? 201 : 200).json({
+      success: true,
+      message: isNewUser ? "Google account created" : "Google sign-in successful",
+      token,
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        avatar: user.avatar || null,
+        authProvider: user.authProvider || "google",
+        preferences: user.preferences || {
+          currency: "INR",
+          units: "metric",
+          travelStyle: "Balanced",
+        },
+      },
+    });
+  } catch (err) {
+    const status = err.status || 500;
+    return sendError(res, status, err.message || "Google sign-in failed");
   }
 });
 

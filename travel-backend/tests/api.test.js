@@ -244,4 +244,148 @@ describe("TripPulse Backend API & Security", () => {
     assert.equal(ics.status, 200);
     assert.ok(ics.data.data.ics.includes("BEGIN:VCALENDAR"));
   });
+
+  it("POST /auth/google handles missing credential, unconfigured client ID, invalid tokens, new users, returning users, and account linking", async () => {
+    // 1. Missing credential
+    const missing = await req("/auth/google", { method: "POST", body: {} });
+    assert.equal(missing.status, 400);
+
+    // 2. Unconfigured GOOGLE_CLIENT_ID
+    const prevClientId = process.env.GOOGLE_CLIENT_ID;
+    delete process.env.GOOGLE_CLIENT_ID;
+    const unconf = await req("/auth/google", {
+      method: "POST",
+      body: { credential: "some-token" },
+    });
+    assert.equal(unconf.status, 503);
+
+    // Configure test client ID and mock Google tokeninfo fetch
+    process.env.GOOGLE_CLIENT_ID = "test-google-client-id.apps.googleusercontent.com";
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      if (String(url).startsWith("https://oauth2.googleapis.com/tokeninfo")) {
+        const token = new URL(url).searchParams.get("id_token");
+        const futureExp = Math.floor(Date.now() / 1000) + 3600;
+        if (token === "invalid") {
+          return new Response("{}", { status: 400 });
+        }
+        if (token === "wrong-aud") {
+          return new Response(
+            JSON.stringify({
+              iss: "https://accounts.google.com",
+              aud: "wrong-client-id",
+              sub: "g-1",
+              email: "x@example.com",
+              email_verified: "true",
+              exp: String(futureExp),
+            }),
+            { status: 200 }
+          );
+        }
+        if (token === "unverified") {
+          return new Response(
+            JSON.stringify({
+              iss: "https://accounts.google.com",
+              aud: process.env.GOOGLE_CLIENT_ID,
+              sub: "g-2",
+              email: "unv@example.com",
+              email_verified: "false",
+              exp: String(futureExp),
+            }),
+            { status: 200 }
+          );
+        }
+        if (token === "new-google-user") {
+          return new Response(
+            JSON.stringify({
+              iss: "https://accounts.google.com",
+              aud: process.env.GOOGLE_CLIENT_ID,
+              sub: "g-new-123",
+              email: "guser@example.com",
+              email_verified: "true",
+              name: "Google Traveler",
+              picture: "https://example.com/pic.png",
+              exp: String(futureExp),
+            }),
+            { status: 200 }
+          );
+        }
+        if (token === "link-alice") {
+          return new Response(
+            JSON.stringify({
+              iss: "https://accounts.google.com",
+              aud: process.env.GOOGLE_CLIENT_ID,
+              sub: "g-alice-999",
+              email: "alice@example.com",
+              email_verified: "true",
+              name: "Alice Google",
+              exp: String(futureExp),
+            }),
+            { status: 200 }
+          );
+        }
+      }
+      return realFetch(url, init);
+    };
+
+    try {
+      // 3. Invalid token
+      const inv = await req("/auth/google", { method: "POST", body: { credential: "invalid" } });
+      assert.equal(inv.status, 401);
+
+      // 4. Audience mismatch
+      const aud = await req("/auth/google", { method: "POST", body: { credential: "wrong-aud" } });
+      assert.equal(aud.status, 401);
+
+      // 5. Unverified email
+      const unv = await req("/auth/google", { method: "POST", body: { credential: "unverified" } });
+      assert.equal(unv.status, 401);
+
+      // 6. New Google user
+      const created = await req("/auth/google", {
+        method: "POST",
+        body: { credential: "new-google-user" },
+      });
+      assert.equal(created.status, 201);
+      assert.ok(created.data.token);
+      assert.equal(created.data.user.authProvider, "google");
+      assert.equal(created.data.user.password, undefined);
+
+      // 7. Existing Google user signs in again (no duplicate)
+      const again = await req("/auth/google", {
+        method: "POST",
+        body: { credential: "new-google-user" },
+      });
+      assert.equal(again.status, 200);
+      assert.equal(again.data.user.id, created.data.user.id);
+
+      // 8. Google-only user cannot log in with password (no bcrypt crash)
+      const pwAttempt = await req("/login", {
+        method: "POST",
+        body: { email: "guser@example.com", password: "anypassword" },
+      });
+      assert.equal(pwAttempt.status, 401);
+      assert.match(pwAttempt.data.message, /Google Sign-In/i);
+
+      // 9. Existing email/password user (Alice) links Google account
+      const linked = await req("/auth/google", {
+        method: "POST",
+        body: { credential: "link-alice" },
+      });
+      assert.equal(linked.status, 200);
+      assert.equal(linked.data.user.email, "alice@example.com");
+
+      // Alice can still log in with her password
+      const alicePw = await req("/login", {
+        method: "POST",
+        body: { email: "alice@example.com", password: "password123" },
+      });
+      assert.equal(alicePw.status, 200);
+      assert.equal(alicePw.data.user.id, linked.data.user.id);
+    } finally {
+      globalThis.fetch = realFetch;
+      if (prevClientId === undefined) delete process.env.GOOGLE_CLIENT_ID;
+      else process.env.GOOGLE_CLIENT_ID = prevClientId;
+    }
+  });
 });
